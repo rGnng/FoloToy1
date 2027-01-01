@@ -88,6 +88,7 @@ static bool rt_poll_input(folo_app_input_t *out, uint32_t timeout_ms)
         folo_btn_evt_t bevt;
         if (s_btn_q && xQueueReceive(s_btn_q, &bevt, 0) == pdTRUE) {
             svc_sleep_timer_kick();
+            bsp_pm_cpu_boost(1200);
             if (bsp_display_is_screen_off()) {
                 bsp_display_set_screen_off(false);
                 continue;
@@ -109,6 +110,7 @@ static bool rt_poll_input(folo_app_input_t *out, uint32_t timeout_ms)
         folo_remote_action_t ract;
         if (s_rem_q && xQueueReceive(s_rem_q, &ract, 0) == pdTRUE) {
             svc_sleep_timer_kick();
+            bsp_pm_cpu_boost(1200);
             if (bsp_display_is_screen_off()) {
                 bsp_display_set_screen_off(false);
                 continue;

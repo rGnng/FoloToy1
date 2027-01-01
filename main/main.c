@@ -742,10 +742,12 @@ void app_main(void)
 
         while (xQueueReceive(s_btn_q, &evt, 0) == pdTRUE) {
             svc_sleep_timer_kick();
+            bsp_pm_cpu_boost(1200);
             ui_host_handle_button(&evt);
         }
         while (xQueueReceive(s_rem_q, &rem_act, 0) == pdTRUE) {
             svc_sleep_timer_kick();
+            bsp_pm_cpu_boost(1200);
             apply_remote_action(rem_act);
         }
 

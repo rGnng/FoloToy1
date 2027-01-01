@@ -11,6 +11,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lvgl_port.h"
 #include "esp_pm.h"
+#include "esp_timer.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 
@@ -53,7 +54,67 @@ static bool s_screen_off = false;
 #if CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_disp_pm_lock = NULL;
 static bool s_disp_pm_held = false;
+static esp_pm_lock_handle_t s_cpu_boost_lock = NULL;
+static esp_timer_handle_t s_boost_timer = NULL;
+static portMUX_TYPE s_boost_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_cpu_boost_held = false;
+static int64_t s_last_boost_restart_us = 0;
+
+static void cpu_boost_timer_cb(void *arg)
+{
+    (void)arg;
+    bool release = false;
+    portENTER_CRITICAL(&s_boost_mux);
+    if (s_cpu_boost_held) {
+        s_cpu_boost_held = false;
+        release = true;
+    }
+    portEXIT_CRITICAL(&s_boost_mux);
+    if (release && s_cpu_boost_lock) {
+        esp_pm_lock_release(s_cpu_boost_lock);
+    }
+}
+
+static void cpu_boost_release_now(void)
+{
+    if (s_boost_timer) esp_timer_stop(s_boost_timer);
+    cpu_boost_timer_cb(NULL);
+}
 #endif
+
+void bsp_pm_cpu_boost(uint32_t duration_ms)
+{
+#if CONFIG_PM_ENABLE
+    if (!s_cpu_boost_lock || !s_boost_timer) return;
+    if (duration_ms < 200) duration_ms = 200;
+
+    bool acquire = false;
+    int64_t now = esp_timer_get_time();
+    bool restart_timer = false;
+
+    portENTER_CRITICAL(&s_boost_mux);
+    if (!s_cpu_boost_held) {
+        s_cpu_boost_held = true;
+        acquire = true;
+        restart_timer = true;
+        s_last_boost_restart_us = now;
+    } else if (now - s_last_boost_restart_us >= 250000LL) {
+        restart_timer = true;
+        s_last_boost_restart_us = now;
+    }
+    portEXIT_CRITICAL(&s_boost_mux);
+
+    if (acquire) {
+        esp_pm_lock_acquire(s_cpu_boost_lock);
+    }
+    if (restart_timer) {
+        esp_timer_stop(s_boost_timer);
+        esp_timer_start_once(s_boost_timer, (uint64_t)duration_ms * 1000ULL);
+    }
+#else
+    (void)duration_ms;
+#endif
+}
 
 static void disp_pm_hold(bool hold)
 {
@@ -82,7 +143,18 @@ esp_err_t bsp_display_init(uint8_t initial_brightness_pct)
     if (!s_disp_pm_lock) {
         esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "disp_bl", &s_disp_pm_lock);
     }
+    if (!s_cpu_boost_lock) {
+        esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "cpu_boost", &s_cpu_boost_lock);
+    }
+    if (!s_boost_timer) {
+        esp_timer_create_args_t bargs = {
+            .callback = cpu_boost_timer_cb,
+            .name = "cpu_boost",
+        };
+        esp_timer_create(&bargs, &s_boost_timer);
+    }
     disp_pm_hold(true);
+    bsp_pm_cpu_boost(2500); // Keep boot snappy at 160 MHz
 #endif
 
     // Backlight LEDC PWM (10-bit @ 5kHz, XTAL clock so DFS never changes PWM freq)
@@ -237,9 +309,13 @@ void bsp_display_set_screen_off(bool off)
             lvgl_port_unlock();
         }
         disp_pm_hold(false); // Allow automatic light sleep while screen is blanked
+#if CONFIG_PM_ENABLE
+        cpu_boost_release_now();
+#endif
         ESP_LOGI(TAG, "Screen blanked + SLPIN (active timer idle mode)");
     } else {
         disp_pm_hold(true);
+        bsp_pm_cpu_boost(1200);
         if (s_panel && s_io && lvgl_port_lock(150)) {
             esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0); // ST7789 SLPOUT
             vTaskDelay(pdMS_TO_TICKS(120));
@@ -264,6 +340,7 @@ static inline uint16_t swap16(uint16_t v)
 void bsp_display_fill_rect(int x, int y, int w, int h, uint16_t rgb565_le)
 {
     if (!s_panel || !s_io || w <= 0 || h <= 0) return;
+    bsp_pm_cpu_boost(1200);
     int x0 = x < 0 ? 0 : x;
     int y0 = y < 0 ? 0 : y;
     int x1 = x + w;
@@ -302,6 +379,7 @@ void bsp_display_fill_rect(int x, int y, int w, int h, uint16_t rgb565_le)
 void bsp_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *rgb565_le)
 {
     if (!s_panel || !s_io || !rgb565_le || w <= 0 || h <= 0) return;
+    bsp_pm_cpu_boost(1200);
     int x0 = x < 0 ? 0 : x;
     int y0 = y < 0 ? 0 : y;
     int x1 = x + w;
@@ -365,5 +443,8 @@ void bsp_display_sleep(void)
     gpio_set_level(FOLO_LCD_PIN_BL, 0);
     gpio_hold_en(FOLO_LCD_PIN_BL);
     gpio_deep_sleep_hold_en();
+#if CONFIG_PM_ENABLE
+    cpu_boost_release_now();
+#endif
     disp_pm_hold(false);
 }
