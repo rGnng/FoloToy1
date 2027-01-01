@@ -1,0 +1,9 @@
+.pio/
+build/
+managed_components/
+backup/
+sdkconfig
+sdkconfig.old
+__pycache__/
+*.pyc
+.DS_Store
