@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define FOLO_HOST_API_VERSION 5
+#define FOLO_HOST_API_VERSION 6
 
 // Idle timeout action modes for ELF apps
 #define FOLO_IDLE_DEEP_SLEEP  0  // Default: enter deep sleep after Sleep Timer expires
@@ -209,6 +209,13 @@ typedef struct {
     // Power / idle screen control (API v5+)
     void (*set_idle_mode)(uint8_t mode);
     void (*wake_screen)(void);
+
+    // Circular progress ring (lv_arc, API v6+)
+    folo_ui_obj_t (*ui_arc)(folo_ui_obj_t parent, int x, int y, int size, int width,
+                            int32_t min_v, int32_t max_v, int32_t val,
+                            uint32_t bg_hex, uint32_t ind_hex);
+    void (*ui_arc_set_value)(folo_ui_obj_t obj, int32_t val);
+    void (*ui_arc_set_color)(folo_ui_obj_t obj, uint32_t ind_hex);
 } folo_host_api_t;
 
 typedef int (*folo_app_entry_fn)(const folo_host_api_t *host);

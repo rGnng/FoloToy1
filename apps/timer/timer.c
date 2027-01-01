@@ -299,88 +299,93 @@ static void speak_with_view(const folo_host_api_t *h, const char *view, const ch
 }
 
 // ============================================================================
-// Big Crisp 7-Segment Clock Widget (4 digits + colon = 30 LVGL boxes, <1 ms update)
+// Circular Progress Ring + JetBrains Mono 36px Clock Widget
 // ============================================================================
-// Segment bitmask: bit0=top(a), bit1=topR(b), bit2=botR(c), bit3=bot(d),
-//                  bit4=botL(e), bit5=topL(f), bit6=mid(g)
-static const uint8_t k_seg_mask[10] = {
-    0x3F, // 0
-    0x06, // 1
-    0x5B, // 2
-    0x4F, // 3
-    0x66, // 4
-    0x6D, // 5
-    0x7D, // 6
-    0x07, // 7
-    0x7F, // 8
-    0x6F, // 9
-};
-
 typedef struct {
-    folo_ui_obj_t seg[4][7];
-    folo_ui_obj_t colon[2];
-    int last_d[4];
-    int last_colon;
-    uint32_t last_col;
-} seg_clock_t;
+    folo_ui_obj_t arc;
+    folo_ui_obj_t time_lbl;
+    int last_mm;
+    int last_ss;
+    int last_val;
+    uint32_t last_arc_col;
+    uint32_t last_txt_col;
+} ring_clock_t;
 
-static void seg_clock_create(const folo_host_api_t *h, seg_clock_t *ck, int y)
+static void ring_clock_create(const folo_host_api_t *h, ring_clock_t *ck,
+                              int size, int y, int32_t max_v, int32_t init_v, uint32_t ind_col)
 {
     memset(ck, 0, sizeof(*ck));
-    for (int i = 0; i < 4; i++) ck->last_d[i] = -1;
-    ck->last_colon = -1;
-    ck->last_col = 0xFFFFFFFFU;
+    ck->last_mm = -1;
+    ck->last_ss = -1;
+    ck->last_val = -1;
+    ck->last_arc_col = ind_col;
+    ck->last_txt_col = HEX_TEXT;
 
-    // 4 digits (34x58) + colon (14px) = 162px wide -> centered at x=39
-    static const int dx[4] = { 39, 79, 127, 167 };
-    const int w = 34, th = 6, hh = 26;
-
-    for (int i = 0; i < 4; i++) {
-        int x = dx[i];
-        // a (top), b (top-right), c (bot-right), d (bottom), e (bot-left), f (top-left), g (middle)
-        ck->seg[i][0] = h->ui_box(NULL, x + 4,      y,          w - 8, th, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
-        ck->seg[i][1] = h->ui_box(NULL, x + w - th, y + 4,      th, hh - 4, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
-        ck->seg[i][2] = h->ui_box(NULL, x + w - th, y + hh + 4, th, hh - 4, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
-        ck->seg[i][3] = h->ui_box(NULL, x + 4,      y + 2 * hh, w - 8, th, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
-        ck->seg[i][4] = h->ui_box(NULL, x,          y + hh + 4, th, hh - 4, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
-        ck->seg[i][5] = h->ui_box(NULL, x,          y + 4,      th, hh - 4, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
-        ck->seg[i][6] = h->ui_box(NULL, x + 4,      y + hh,     w - 8, th, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
-    }
-
-    ck->colon[0] = h->ui_box(NULL, 117, y + 16, 6, 6, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
-    ck->colon[1] = h->ui_box(NULL, 117, y + 36, 6, 6, HEX_SEG_OFF, HEX_SEG_OFF, 0, 3);
+    int x = (FOLO_DISP_W - size) / 2;
+    ck->arc = h->ui_arc(NULL, x, y, size, 7, 0, max_v, init_v, 0x1A2232, ind_col);
+    int ty = y + (size - 37) / 2;
+    ck->time_lbl = h->ui_label(NULL, x, ty, size, "00:00", 36, HEX_TEXT, FOLO_ALIGN_CENTER);
 }
 
-static void seg_clock_update(const folo_host_api_t *h, seg_clock_t *ck,
-                             int mm, int ss, bool colon_on, uint32_t col_hex)
+static void ring_clock_update(const folo_host_api_t *h, ring_clock_t *ck,
+                              int mm, int ss, int32_t arc_val,
+                              uint32_t txt_col, uint32_t arc_col)
 {
     if (mm < 0) mm = 0;
     if (mm > 99) mm = 99;
     if (ss < 0) ss = 0;
     if (ss > 59) ss = 59;
 
-    int d[4] = { mm / 10, mm % 10, ss / 10, ss % 10 };
-    bool col_changed = (col_hex != ck->last_col);
+    if (mm != ck->last_mm || ss != ck->last_ss) {
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%02d:%02d", mm, ss);
+        h->ui_label_set_text(ck->time_lbl, buf);
+        ck->last_mm = mm;
+        ck->last_ss = ss;
+    }
+    if (txt_col != ck->last_txt_col) {
+        h->ui_label_set_color(ck->time_lbl, txt_col);
+        ck->last_txt_col = txt_col;
+    }
+    if (arc_val != ck->last_val) {
+        h->ui_arc_set_value(ck->arc, arc_val);
+        ck->last_val = arc_val;
+    }
+    if (arc_col != ck->last_arc_col) {
+        h->ui_arc_set_color(ck->arc, arc_col);
+        ck->last_arc_col = arc_col;
+    }
+}
 
-    for (int i = 0; i < 4; i++) {
-        if (d[i] != ck->last_d[i] || col_changed) {
-            uint8_t mask = k_seg_mask[d[i]];
-            for (int s = 0; s < 7; s++) {
-                uint32_t c = (mask & (1U << s)) ? col_hex : HEX_SEG_OFF;
-                h->ui_obj_set_style(ck->seg[i][s], c, c, 0);
-            }
-            ck->last_d[i] = d[i];
+// Build deduplicated Countdown-only voice announcement milestones (descending seconds):
+//   >= 20m : Halfway -> 5m -> 3m -> 1m
+//   10-19m : Halfway -> 3m -> 1m
+//    3-9m  : Halfway -> 1m
+//    1-2m  : Halfway
+//    < 1m  : none
+static int build_cd_milestones(int32_t total_sec, int32_t marks[4], bool is_half[4])
+{
+    if (total_sec < 60) return 0;
+    int cnt = 0;
+    int32_t half = total_sec / 2;
+    marks[cnt] = half;
+    is_half[cnt] = true;
+    cnt++;
+
+    static const struct { int32_t min_total; int32_t mark_sec; } k_fixed[3] = {
+        { 1200, 300 }, // 5m when total >= 20m
+        {  600, 180 }, // 3m when total >= 10m
+        {  180,  60 }, // 1m when total >= 3m
+    };
+    for (int i = 0; i < 3 && cnt < 4; i++) {
+        int32_t m = k_fixed[i].mark_sec;
+        if (total_sec >= k_fixed[i].min_total && m < half && (half - m) >= 30) {
+            marks[cnt] = m;
+            is_half[cnt] = false;
+            cnt++;
         }
     }
-
-    int cstate = colon_on ? 1 : 0;
-    if (cstate != ck->last_colon || col_changed) {
-        uint32_t c = colon_on ? col_hex : HEX_SEG_OFF;
-        h->ui_obj_set_style(ck->colon[0], c, c, 0);
-        h->ui_obj_set_style(ck->colon[1], c, c, 0);
-        ck->last_colon = cstate;
-    }
-    ck->last_col = col_hex;
+    return cnt;
 }
 
 // ============================================================================
@@ -424,15 +429,19 @@ static int32_t step_countdown_sec(int32_t cur, int dir)
 static void run_countdown(timer_app_t *app)
 {
     const folo_host_api_t *h = app->h;
-    seg_clock_t ck;
-    folo_ui_obj_t icon_obj = NULL, vol_lbl = NULL, bar_obj = NULL, sub_lbl = NULL, ring_lbl = NULL;
+    ring_clock_t ck;
+    folo_ui_obj_t icon_obj = NULL, vol_lbl = NULL, sub_lbl = NULL, ring_lbl = NULL;
 
     enum { ST_READY = 0, ST_RUN, ST_PAUSE, ST_RING } state = ST_READY;
     int64_t rem_ms = (int64_t)app->cd_sec * 1000LL;
     uint32_t last_ms = h->millis();
-    int last_beep_sec = -1;
     uint32_t next_ring_ms = 0;
     uint32_t ring_end_ms = 0;
+
+    int32_t marks[4] = {0};
+    bool mark_half[4] = {false};
+    int mark_cnt = build_cd_milestones(app->cd_sec, marks, mark_half);
+    int next_mark = 0;
 
     if (h->ui_lock(200)) {
         h->ui_clear(HEX_BG);
@@ -443,12 +452,12 @@ static void run_countdown(timer_app_t *app)
         icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_stop, HEX_TEXT_DIM, HEX_BG);
         h->ui_box(NULL, 20, 38, 200, 1, HEX_BORDER, HEX_BORDER, 0, 0);
 
-        seg_clock_create(h, &ck, 100);
-        bar_obj = h->ui_bar(NULL, 24, 184, 192, 6, 0, 1000, 1000, 0x1A2232, HEX_ACCENT);
-        sub_lbl = h->ui_label(NULL, 20, 210, 200, "READY", 16, HEX_TEXT_DIM, FOLO_ALIGN_CENTER);
-        ring_lbl = h->ui_label(NULL, 20, 244, 200, k_ring_names[app->ringtone], 12, HEX_TEXT_MUTED, FOLO_ALIGN_CENTER);
+        // 196x196 circular ring enclosing JetBrains Mono 36px digits
+        ring_clock_create(h, &ck, 196, 68, 1000, 1000, HEX_ACCENT);
+        sub_lbl  = h->ui_label(NULL, 40, 114, 160, "READY", 14, HEX_TEXT_DIM, FOLO_ALIGN_CENTER);
+        ring_lbl = h->ui_label(NULL, 40, 200, 160, k_ring_names[app->ringtone], 12, HEX_TEXT_MUTED, FOLO_ALIGN_CENTER);
 
-        seg_clock_update(h, &ck, (int)(app->cd_sec / 60), (int)(app->cd_sec % 60), true, HEX_TEXT);
+        ring_clock_update(h, &ck, (int)(app->cd_sec / 60), (int)(app->cd_sec % 60), 1000, HEX_TEXT, HEX_ACCENT);
         h->ui_unlock();
     }
 
@@ -477,11 +486,17 @@ static void run_countdown(timer_app_t *app)
                     h->ui_label_set_color(sub_lbl, HEX_RED);
                     h->ui_unlock();
                 }
-            } else {
-                int sec_ceil = (int)((rem_ms + 999LL) / 1000LL);
-                if (sec_ceil <= 3 && sec_ceil >= 1 && sec_ceil != last_beep_sec) {
-                    last_beep_sec = sec_ceil;
-                    if (app->ringtone != RING_SILENT) h->play_tone(980, 35);
+            } else if (next_mark < mark_cnt && rem_ms <= (int64_t)marks[next_mark] * 1000LL) {
+                // Periodic Countdown voice milestone (stays quiet/screen-off friendly, no 3-2-1 ticks)
+                int32_t m_sec = marks[next_mark];
+                bool is_h = mark_half[next_mark];
+                next_mark++;
+                if (h->tts_is_enabled()) {
+                    char msp[48], phrase[72];
+                    format_dur_spoken(m_sec, msp, sizeof(msp));
+                    if (is_h) snprintf(phrase, sizeof(phrase), "Halfway, %s left", msp);
+                    else snprintf(phrase, sizeof(phrase), "%s left", msp);
+                    h->tts_speak(phrase);
                 }
             }
         } else {
@@ -496,6 +511,8 @@ static void run_countdown(timer_app_t *app)
             if ((int32_t)(now - ring_end_ms) >= 0) {
                 state = ST_READY;
                 rem_ms = (int64_t)app->cd_sec * 1000LL;
+                mark_cnt = build_cd_milestones(app->cd_sec, marks, mark_half);
+                next_mark = 0;
                 h->set_idle_mode(FOLO_IDLE_DEEP_SLEEP);
                 if (h->ui_lock(150)) {
                     h->ui_label_set_text(sub_lbl, "READY");
@@ -507,11 +524,11 @@ static void run_countdown(timer_app_t *app)
 
         if (got) {
             if (state == ST_RING) {
-                // Any key dismisses ringing alarm
                 h->tts_stop();
                 state = ST_READY;
                 rem_ms = (int64_t)app->cd_sec * 1000LL;
-                last_beep_sec = -1;
+                mark_cnt = build_cd_milestones(app->cd_sec, marks, mark_half);
+                next_mark = 0;
                 h->set_idle_mode(FOLO_IDLE_DEEP_SLEEP);
                 if (h->ui_lock(150)) {
                     h->ui_label_set_text(sub_lbl, "READY");
@@ -546,7 +563,8 @@ static void run_countdown(timer_app_t *app)
                 } else if (in.key == FOLO_IN_OK) {
                     state = ST_RUN;
                     last_ms = h->millis();
-                    last_beep_sec = -1;
+                    mark_cnt = build_cd_milestones(app->cd_sec, marks, mark_half);
+                    next_mark = 0;
                     h->set_idle_mode(FOLO_IDLE_SCREEN_OFF);
                     sfx_ok(h);
                     h->tts_speak("Start");
@@ -582,7 +600,8 @@ static void run_countdown(timer_app_t *app)
                 } else if (in.key == FOLO_IN_LEFT) {
                     state = ST_READY;
                     rem_ms = (int64_t)app->cd_sec * 1000LL;
-                    last_beep_sec = -1;
+                    mark_cnt = build_cd_milestones(app->cd_sec, marks, mark_half);
+                    next_mark = 0;
                     h->set_idle_mode(FOLO_IDLE_DEEP_SLEEP);
                     h->tts_speak("Reset");
                     if (h->ui_lock(150)) {
@@ -604,12 +623,15 @@ static void run_countdown(timer_app_t *app)
             }
         }
 
-        // Render clock & progress bar
         int32_t disp_sec = (state == ST_READY) ? app->cd_sec : (int32_t)((rem_ms + 999LL) / 1000LL);
-        bool colon_on = (state == ST_RUN) ? (((now / 500U) & 1U) == 0) : true;
-        uint32_t dcol = HEX_TEXT;
-        if (state == ST_PAUSE) dcol = HEX_AMBER;
-        else if (state == ST_RING) dcol = (((now / 250U) & 1U) == 0) ? HEX_RED : HEX_AMBER;
+        uint32_t txt_col = HEX_TEXT;
+        uint32_t arc_col = HEX_ACCENT;
+        if (state == ST_PAUSE) { txt_col = HEX_AMBER; arc_col = HEX_AMBER; }
+        else if (state == ST_RING) {
+            bool flash = (((now / 250U) & 1U) == 0);
+            txt_col = flash ? HEX_RED : HEX_AMBER;
+            arc_col = flash ? HEX_RED : HEX_AMBER;
+        }
 
         int32_t total_ms = app->cd_sec * 1000;
         int32_t prog = (total_ms > 0) ? (int32_t)((rem_ms * 1000LL) / (int64_t)total_ms) : 0;
@@ -617,8 +639,7 @@ static void run_countdown(timer_app_t *app)
         if (prog > 1000) prog = 1000;
 
         if (h->ui_lock(60)) {
-            seg_clock_update(h, &ck, (int)(disp_sec / 60), (int)(disp_sec % 60), colon_on, dcol);
-            h->ui_bar_set_value(bar_obj, prog);
+            ring_clock_update(h, &ck, (int)(disp_sec / 60), (int)(disp_sec % 60), prog, txt_col, arc_col);
             h->ui_unlock();
         }
         (void)ring_lbl;
@@ -628,18 +649,18 @@ static void run_countdown(timer_app_t *app)
 }
 
 // ============================================================================
-// MODE 2: STOPWATCH (with Laps + Voice Readout)
+// MODE 2: STOPWATCH (60s Circular Sweep Ring + Laps + Voice Readout)
 // ============================================================================
 static void run_stopwatch(timer_app_t *app)
 {
     const folo_host_api_t *h = app->h;
-    seg_clock_t ck;
-    folo_ui_obj_t icon_obj = NULL, vol_lbl = NULL, tenth_lbl = NULL, lap_lbl[3] = {NULL};
+    ring_clock_t ck;
+    folo_ui_obj_t icon_obj = NULL, vol_lbl = NULL, tenth_lbl = NULL, lap_lbl[2] = {NULL};
 
     bool running = false;
     uint32_t elapsed_ms = 0;
     uint32_t last_ms = h->millis();
-    uint32_t laps[3] = {0};
+    uint32_t laps[2] = {0};
     int lap_num = 0;
 
     if (h->ui_lock(200)) {
@@ -651,14 +672,14 @@ static void run_stopwatch(timer_app_t *app)
         icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_stop, HEX_TEXT_DIM, HEX_BG);
         h->ui_box(NULL, 20, 38, 200, 1, HEX_BORDER, HEX_BORDER, 0, 0);
 
-        seg_clock_create(h, &ck, 84);
-        tenth_lbl = h->ui_label(NULL, 20, 154, 200, ".0", 16, HEX_ACCENT, FOLO_ALIGN_CENTER);
-        h->ui_box(NULL, 20, 184, 200, 1, HEX_BORDER, HEX_BORDER, 0, 0);
-        for (int i = 0; i < 3; i++) {
-            lap_lbl[i] = h->ui_label(NULL, 20, 198 + i * 28, 200, "", 16,
+        // 184x184 chronograph sweep ring (0..600 = 0..60.0s) enclosing JetBrains Mono 36px digits
+        ring_clock_create(h, &ck, 184, 52, 600, 0, HEX_ACCENT);
+        tenth_lbl = h->ui_label(NULL, 40, 174, 160, ".0", 16, HEX_ACCENT, FOLO_ALIGN_CENTER);
+        for (int i = 0; i < 2; i++) {
+            lap_lbl[i] = h->ui_label(NULL, 20, 248 + i * 22, 200, "", 14,
                                      i == 0 ? HEX_TEXT : HEX_TEXT_DIM, FOLO_ALIGN_CENTER);
         }
-        seg_clock_update(h, &ck, 0, 0, true, HEX_TEXT);
+        ring_clock_update(h, &ck, 0, 0, 0, HEX_TEXT, HEX_ACCENT);
         h->ui_unlock();
     }
 
@@ -700,7 +721,6 @@ static void run_stopwatch(timer_app_t *app)
                 format_dur_spoken(esec, dsp, sizeof(dsp));
                 if (running) {
                     lap_num++;
-                    laps[2] = laps[1];
                     laps[1] = laps[0];
                     laps[0] = elapsed_ms;
                     sfx_click(h);
@@ -708,7 +728,7 @@ static void run_stopwatch(timer_app_t *app)
                     snprintf(lmsg, sizeof(lmsg), "Lap %d, %s", lap_num, dsp);
                     h->tts_speak(lmsg);
                     if (h->ui_lock(150)) {
-                        int show = lap_num < 3 ? lap_num : 3;
+                        int show = lap_num < 2 ? lap_num : 2;
                         for (int i = 0; i < show; i++) {
                             uint32_t lm = laps[i];
                             char lb[32];
@@ -734,7 +754,7 @@ static void run_stopwatch(timer_app_t *app)
                 if (h->ui_lock(150)) {
                     h->ui_obj_delete(icon_obj);
                     icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_stop, HEX_TEXT_DIM, HEX_BG);
-                    for (int i = 0; i < 3; i++) h->ui_label_set_text(lap_lbl[i], "");
+                    for (int i = 0; i < 2; i++) h->ui_label_set_text(lap_lbl[i], "");
                     h->ui_unlock();
                 }
             } else if (in.key == FOLO_IN_UP) {
@@ -747,11 +767,13 @@ static void run_stopwatch(timer_app_t *app)
         int tenth = (int)((elapsed_ms / 100U) % 10U);
         int ss = (int)((elapsed_ms / 1000U) % 60U);
         int mm = (int)((elapsed_ms / 60000U) % 100U);
+        int32_t sweep = (int32_t)((elapsed_ms % 60000U) / 100U);
         if (tenth != last_tenth || got) {
             last_tenth = tenth;
-            uint32_t dcol = running ? HEX_TEXT : (elapsed_ms > 0 ? HEX_AMBER : HEX_TEXT);
+            uint32_t txt_col = running ? HEX_TEXT : (elapsed_ms > 0 ? HEX_AMBER : HEX_TEXT);
+            uint32_t arc_col = running ? HEX_ACCENT : (elapsed_ms > 0 ? HEX_AMBER : HEX_ACCENT);
             if (h->ui_lock(50)) {
-                seg_clock_update(h, &ck, mm, ss, true, dcol);
+                ring_clock_update(h, &ck, mm, ss, sweep, txt_col, arc_col);
                 char tb[8];
                 snprintf(tb, sizeof(tb), ".%d", tenth);
                 h->ui_label_set_text(tenth_lbl, tb);
@@ -771,8 +793,8 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                               const char *rest_label, const char *rest_tts, bool countdown_ticks)
 {
     const folo_host_api_t *h = app->h;
-    seg_clock_t ck;
-    folo_ui_obj_t hdr_lbl = NULL, icon_obj = NULL, vol_lbl = NULL, bar_obj = NULL, phase_lbl = NULL;
+    ring_clock_t ck;
+    folo_ui_obj_t hdr_lbl = NULL, icon_obj = NULL, vol_lbl = NULL, phase_lbl = NULL, st_lbl = NULL;
 
     bool in_work = true;
     int32_t cur_round = 1;
@@ -794,12 +816,12 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
         icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_play, HEX_TEXT, HEX_BG);
         h->ui_box(NULL, 20, 38, 200, 1, HEX_BORDER, HEX_BORDER, 0, 0);
 
-        seg_clock_create(h, &ck, 100);
-        bar_obj = h->ui_bar(NULL, 24, 184, 192, 6, 0, 1000, 1000, 0x1A2232, HEX_ACCENT);
+        ring_clock_create(h, &ck, 196, 68, 1000, 1000, HEX_ACCENT);
         char pbuf[32];
-        snprintf(pbuf, sizeof(pbuf), "WORK  %ld/%ld", (long)cur_round, (long)rounds);
-        phase_lbl = h->ui_label(NULL, 20, 214, 200, pbuf, 16, HEX_ACCENT, FOLO_ALIGN_CENTER);
-        seg_clock_update(h, &ck, (int)(work_sec / 60), (int)(work_sec % 60), true, HEX_TEXT);
+        snprintf(pbuf, sizeof(pbuf), "WORK %ld/%ld", (long)cur_round, (long)rounds);
+        phase_lbl = h->ui_label(NULL, 40, 114, 160, pbuf, 14, HEX_ACCENT, FOLO_ALIGN_CENTER);
+        st_lbl    = h->ui_label(NULL, 40, 200, 160, "RUNNING", 12, HEX_TEXT_MUTED, FOLO_ALIGN_CENTER);
+        ring_clock_update(h, &ck, (int)(work_sec / 60), (int)(work_sec % 60), 1000, HEX_TEXT, HEX_ACCENT);
         h->ui_unlock();
     }
 
@@ -819,7 +841,6 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
             if (rem_ms <= 0) {
                 last_beep_sec = -1;
                 if (in_work && rest_sec > 0 && (cur_round < rounds || strcmp(rest_label, "BREAK") == 0)) {
-                    // Transition Work -> Break/Rest
                     in_work = false;
                     phase_total_sec = rest_sec;
                     rem_ms = (int64_t)rest_sec * 1000LL;
@@ -827,7 +848,6 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                     if (app->ringtone != RING_SILENT) play_phase_chime(h, false);
                     h->tts_speak(rest_tts);
                 } else if (!in_work && cur_round < rounds) {
-                    // Transition Break/Rest -> Next Round Work
                     in_work = true;
                     cur_round++;
                     phase_total_sec = work_sec;
@@ -836,7 +856,6 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                     if (app->ringtone != RING_SILENT) play_phase_chime(h, true);
                     h->tts_speak("Work");
                 } else if (in_work && rest_sec == 0 && cur_round < rounds) {
-                    // Zero-rest direct next round
                     cur_round++;
                     phase_total_sec = work_sec;
                     rem_ms = (int64_t)work_sec * 1000LL;
@@ -844,7 +863,6 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                     if (app->ringtone != RING_SILENT) play_phase_chime(h, true);
                     h->tts_speak("Work");
                 } else {
-                    // All rounds finished!
                     rem_ms = 0;
                     ringing = true;
                     h->wake_screen();
@@ -857,8 +875,9 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                     if (ringing) {
                         snprintf(pbuf, sizeof(pbuf), "DONE");
                         h->ui_label_set_color(phase_lbl, HEX_RED);
+                        h->ui_label_set_text(st_lbl, "");
                     } else {
-                        snprintf(pbuf, sizeof(pbuf), "%s  %ld/%ld",
+                        snprintf(pbuf, sizeof(pbuf), "%s %ld/%ld",
                                  in_work ? "WORK" : rest_label, (long)cur_round, (long)rounds);
                         h->ui_label_set_color(phase_lbl, in_work ? HEX_ACCENT : HEX_GREEN);
                     }
@@ -905,6 +924,8 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                     icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12,
                                                  paused ? k_icon_pause : k_icon_play,
                                                  paused ? HEX_AMBER : HEX_TEXT, HEX_BG);
+                    h->ui_label_set_text(st_lbl, paused ? "PAUSED" : "RUNNING");
+                    h->ui_label_set_color(st_lbl, paused ? HEX_AMBER : HEX_TEXT_MUTED);
                     h->ui_unlock();
                 }
             } else if (in.key == FOLO_IN_LEFT) {
@@ -912,7 +933,6 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                 last_beep_sec = -1;
                 h->tts_speak("Reset");
             } else if (in.key == FOLO_IN_RIGHT) {
-                // Announce remaining time in current phase
                 char dsp[48];
                 format_dur_spoken((int32_t)((rem_ms + 999LL) / 1000LL), dsp, sizeof(dsp));
                 h->tts_speak(dsp);
@@ -924,10 +944,14 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
         }
 
         int32_t disp_sec = (int32_t)((rem_ms + 999LL) / 1000LL);
-        bool colon_on = (!paused && !ringing) ? (((now / 500U) & 1U) == 0) : true;
-        uint32_t dcol = in_work ? HEX_TEXT : HEX_GREEN;
-        if (paused) dcol = HEX_AMBER;
-        else if (ringing) dcol = (((now / 250U) & 1U) == 0) ? HEX_RED : HEX_AMBER;
+        uint32_t txt_col = in_work ? HEX_TEXT : HEX_GREEN;
+        uint32_t arc_col = in_work ? HEX_ACCENT : HEX_GREEN;
+        if (paused) { txt_col = HEX_AMBER; arc_col = HEX_AMBER; }
+        else if (ringing) {
+            bool flash = (((now / 250U) & 1U) == 0);
+            txt_col = flash ? HEX_RED : HEX_AMBER;
+            arc_col = flash ? HEX_RED : HEX_AMBER;
+        }
 
         int32_t tot_ms = phase_total_sec * 1000;
         int32_t prog = (tot_ms > 0) ? (int32_t)((rem_ms * 1000LL) / (int64_t)tot_ms) : 0;
@@ -935,8 +959,7 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
         if (prog > 1000) prog = 1000;
 
         if (h->ui_lock(60)) {
-            seg_clock_update(h, &ck, (int)(disp_sec / 60), (int)(disp_sec % 60), colon_on, dcol);
-            h->ui_bar_set_value(bar_obj, prog);
+            ring_clock_update(h, &ck, (int)(disp_sec / 60), (int)(disp_sec % 60), prog, txt_col, arc_col);
             h->ui_unlock();
         }
         (void)hdr_lbl;

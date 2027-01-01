@@ -227,6 +227,8 @@ CLIPS = {
     "minute": "Minute.",
     "second": "Second.",
     "seconds": "Seconds.",
+    "halfway": "Halfway.",
+    "left": "Left.",
     "chime": "Chime.",
     "beep": "Beep.",
     "bell": "Bell.",

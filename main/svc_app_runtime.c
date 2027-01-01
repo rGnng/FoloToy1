@@ -178,6 +178,7 @@ static bool rt_kv_set_i32(const char *ns, const char *key, int32_t val)
 // ---- Host-backed LVGL UI Primitives ----
 static const lv_font_t *pick_font(uint8_t px)
 {
+    if (px >= 32) return &folo_font_36;
     if (px >= 16) return &folo_font_16;
     if (px >= 14) return &folo_font_14;
     return &folo_font_12;
@@ -409,6 +410,38 @@ static void rt_ui_bar_set_value(folo_ui_obj_t obj, int32_t val)
     if (obj) lv_bar_set_value((lv_obj_t *)obj, val, LV_ANIM_OFF);
 }
 
+static folo_ui_obj_t rt_ui_arc(folo_ui_obj_t parent, int x, int y, int size, int width,
+                               int32_t min_v, int32_t max_v, int32_t val,
+                               uint32_t bg_hex, uint32_t ind_hex)
+{
+    lv_obj_t *p = parent ? (lv_obj_t *)parent : s_app_scr;
+    if (!p) return NULL;
+    lv_obj_t *arc = lv_arc_create(p);
+    lv_obj_set_pos(arc, x, y);
+    lv_obj_set_size(arc, size, size);
+    lv_arc_set_rotation(arc, 270);
+    lv_arc_set_bg_angles(arc, 0, 360);
+    lv_arc_set_range(arc, min_v, max_v);
+    lv_arc_set_value(arc, val);
+    lv_obj_remove_style(arc, NULL, LV_PART_KNOB);
+    lv_obj_set_style_arc_width(arc, width, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(arc, lv_color_hex(bg_hex), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(arc, width, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc, lv_color_hex(ind_hex), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
+    return (folo_ui_obj_t)arc;
+}
+
+static void rt_ui_arc_set_value(folo_ui_obj_t obj, int32_t val)
+{
+    if (obj) lv_arc_set_value((lv_obj_t *)obj, val);
+}
+
+static void rt_ui_arc_set_color(folo_ui_obj_t obj, uint32_t ind_hex)
+{
+    if (obj) lv_obj_set_style_arc_color((lv_obj_t *)obj, lv_color_hex(ind_hex), LV_PART_INDICATOR);
+}
+
 // ---- Read-only Storage FS Helpers for ELF Apps ----
 static int rt_fs_list(const char *dir, char *names_buf, int name_stride, int max_count)
 {
@@ -538,6 +571,9 @@ static const folo_host_api_t s_host_api = {
     .fs_close                = rt_fs_close,
     .set_idle_mode           = rt_set_idle_mode,
     .wake_screen             = rt_wake_screen,
+    .ui_arc                  = rt_ui_arc,
+    .ui_arc_set_value        = rt_ui_arc_set_value,
+    .ui_arc_set_color        = rt_ui_arc_set_color,
 };
 
 const folo_host_api_t *folo_host_get_api(void)
