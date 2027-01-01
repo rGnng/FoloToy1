@@ -152,7 +152,7 @@ static void style_row_selected(ui_row_t *r, bool selected, bool editing, uint32_
 {
     if (!r->card) return;
     uint32_t bg = HEX_CARD;
-    uint32_t bcol = border_hex;
+    uint32_t bcol = HEX_CARD; // Keep constant 1px border width so label text never shifts on selection
     uint32_t tcol = HEX_TEXT_DIM;
     uint32_t bar_col = HEX_TEXT_DIM;
     if (selected && editing) {
@@ -162,12 +162,13 @@ static void style_row_selected(ui_row_t *r, bool selected, bool editing, uint32_
         bar_col = HEX_AMBER;
     } else if (selected) {
         bg = HEX_CARD_SEL;
+        bcol = border_hex;
         tcol = HEX_TEXT;
         bar_col = HEX_ACCENT;
     }
     lv_obj_set_style_bg_color(r->card, lv_color_hex(bg), 0);
     lv_obj_set_style_border_color(r->card, lv_color_hex(bcol), 0);
-    lv_obj_set_style_border_width(r->card, selected ? 1 : 0, 0);
+    lv_obj_set_style_border_width(r->card, 1, 0);
     if (r->title) {
         lv_obj_set_style_text_color(r->title, lv_color_hex(tcol), 0);
     }

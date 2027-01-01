@@ -606,26 +606,23 @@ static void ui_style_row(app_t *app, int slot, bool sel, bool editing)
 {
     const folo_host_api_t *h = app->h;
     uint32_t bg = HEX_CARD;
-    uint32_t border = HEX_ACCENT;
-    int bw = 0;
+    uint32_t border = HEX_CARD; // Constant 1px border prevents 1px text shift on selection
     uint32_t tcol = HEX_TEXT_DIM;
     uint32_t vcol = HEX_ACCENT;
 
     if (sel && editing) {
         bg = HEX_CARD_EDIT;
         border = HEX_AMBER;
-        bw = 1;
         tcol = HEX_AMBER;
         vcol = HEX_AMBER;
     } else if (sel) {
         bg = HEX_CARD_SEL;
         border = HEX_ACCENT;
-        bw = 1;
         tcol = HEX_TEXT;
         vcol = HEX_GREEN;
     }
 
-    h->ui_obj_set_style(app->row_card[slot], bg, border, bw);
+    h->ui_obj_set_style(app->row_card[slot], bg, border, 1);
     h->ui_label_set_color(app->row_title[slot], tcol);
     h->ui_label_set_color(app->row_val[slot], vcol);
 }
@@ -681,7 +678,7 @@ static void ui_render_menu(app_t *app, const menu_item_t *items, int count, bool
             char vbuf[24];
             format_val(&items[i], vbuf, sizeof(vbuf));
 
-            folo_ui_obj_t card = h->ui_box(app->body, 0, y, SAFE_W, ROW_H, HEX_CARD, HEX_ACCENT, 0, 10);
+            folo_ui_obj_t card = h->ui_box(app->body, 0, y, SAFE_W, ROW_H, HEX_CARD, HEX_CARD, 1, 10);
             folo_ui_obj_t tl   = h->ui_label(card, 8, 10, 124, items[i].label, 16, HEX_TEXT_DIM, FOLO_ALIGN_LEFT);
             folo_ui_obj_t vl   = h->ui_label(card, 110, 10, 98, vbuf, 16, HEX_ACCENT, FOLO_ALIGN_RIGHT);
 

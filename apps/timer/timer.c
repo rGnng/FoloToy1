@@ -389,25 +389,8 @@ static int build_cd_milestones(int32_t total_sec, int32_t marks[4], bool is_half
 }
 
 // ============================================================================
-// Common Timer View Header Helpers
+// Countdown Duration Step Helper
 // ============================================================================
-static void adjust_volume_step(const folo_host_api_t *h, int delta, folo_ui_obj_t vol_lbl)
-{
-    int v = (int)h->get_volume() + delta;
-    if (v < 0) v = 0;
-    if (v > 100) v = 100;
-    h->set_volume((uint8_t)v);
-    if (vol_lbl && h->ui_lock(100)) {
-        char buf[16];
-        snprintf(buf, sizeof(buf), "V%d%%", v);
-        h->ui_label_set_text(vol_lbl, buf);
-        h->ui_unlock();
-    }
-    if (v > 0 && !h->tts_is_enabled()) {
-        h->play_tone(delta > 0 ? 880 : 660, 22);
-    }
-}
-
 static int32_t step_countdown_sec(int32_t cur, int dir)
 {
     if (dir > 0) {
@@ -430,13 +413,13 @@ static void run_countdown(timer_app_t *app)
 {
     const folo_host_api_t *h = app->h;
     ring_clock_t ck;
-    folo_ui_obj_t icon_obj = NULL, vol_lbl = NULL, sub_lbl = NULL, ring_lbl = NULL;
+    folo_ui_obj_t icon_obj = NULL, sub_lbl = NULL, ring_lbl = NULL;
 
     enum { ST_READY = 0, ST_RUN, ST_PAUSE, ST_RING } state = ST_READY;
     int64_t rem_ms = (int64_t)app->cd_sec * 1000LL;
     uint32_t last_ms = h->millis();
     uint32_t next_ring_ms = 0;
-    uint32_t ring_end_ms = 0;
+    int rings_left = 0;
 
     int32_t marks[4] = {0};
     bool mark_half[4] = {false};
@@ -445,10 +428,7 @@ static void run_countdown(timer_app_t *app)
 
     if (h->ui_lock(200)) {
         h->ui_clear(HEX_BG);
-        h->ui_label(NULL, 20, HEADER_Y - 1, 130, "COUNTDOWN", 16, HEX_ACCENT, FOLO_ALIGN_LEFT);
-        char vbuf[16];
-        snprintf(vbuf, sizeof(vbuf), "V%u%%", (unsigned)h->get_volume());
-        vol_lbl = h->ui_label(NULL, 152, HEADER_Y + 2, 50, vbuf, 12, HEX_TEXT_DIM, FOLO_ALIGN_RIGHT);
+        h->ui_label(NULL, 20, HEADER_Y - 1, 160, "COUNTDOWN", 16, HEX_ACCENT, FOLO_ALIGN_LEFT);
         icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_stop, HEX_TEXT_DIM, HEX_BG);
         h->ui_box(NULL, 20, 38, 200, 1, HEX_BORDER, HEX_BORDER, 0, 0);
 
@@ -479,8 +459,8 @@ static void run_countdown(timer_app_t *app)
                 rem_ms = 0;
                 state = ST_RING;
                 h->wake_screen();
+                rings_left = 3;
                 next_ring_ms = now;
-                ring_end_ms = now + 30000U;
                 if (h->ui_lock(150)) {
                     h->ui_label_set_text(sub_lbl, "DONE");
                     h->ui_label_set_color(sub_lbl, HEX_RED);
@@ -505,19 +485,23 @@ static void run_countdown(timer_app_t *app)
 
         if (state == ST_RING) {
             if ((int32_t)(now - next_ring_ms) >= 0) {
-                play_ringtone(h, app->ringtone, false);
-                next_ring_ms = h->millis() + 1000U;
-            }
-            if ((int32_t)(now - ring_end_ms) >= 0) {
-                state = ST_READY;
-                rem_ms = (int64_t)app->cd_sec * 1000LL;
-                mark_cnt = build_cd_milestones(app->cd_sec, marks, mark_half);
-                next_mark = 0;
-                h->set_idle_mode(FOLO_IDLE_DEEP_SLEEP);
-                if (h->ui_lock(150)) {
-                    h->ui_label_set_text(sub_lbl, "READY");
-                    h->ui_label_set_color(sub_lbl, HEX_TEXT_DIM);
-                    h->ui_unlock();
+                if (rings_left > 0) {
+                    play_ringtone(h, app->ringtone, false);
+                    rings_left--;
+                    next_ring_ms = h->millis() + (rings_left > 0 ? 750U : 1200U);
+                } else {
+                    state = ST_READY;
+                    rem_ms = (int64_t)app->cd_sec * 1000LL;
+                    mark_cnt = build_cd_milestones(app->cd_sec, marks, mark_half);
+                    next_mark = 0;
+                    h->set_idle_mode(FOLO_IDLE_DEEP_SLEEP);
+                    if (h->ui_lock(150)) {
+                        h->ui_obj_delete(icon_obj);
+                        icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_stop, HEX_TEXT_DIM, HEX_BG);
+                        h->ui_label_set_text(sub_lbl, "READY");
+                        h->ui_label_set_color(sub_lbl, HEX_TEXT_DIM);
+                        h->ui_unlock();
+                    }
                 }
             }
         }
@@ -526,11 +510,14 @@ static void run_countdown(timer_app_t *app)
             if (state == ST_RING) {
                 h->tts_stop();
                 state = ST_READY;
+                rings_left = 0;
                 rem_ms = (int64_t)app->cd_sec * 1000LL;
                 mark_cnt = build_cd_milestones(app->cd_sec, marks, mark_half);
                 next_mark = 0;
                 h->set_idle_mode(FOLO_IDLE_DEEP_SLEEP);
                 if (h->ui_lock(150)) {
+                    h->ui_obj_delete(icon_obj);
+                    icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_stop, HEX_TEXT_DIM, HEX_BG);
                     h->ui_label_set_text(sub_lbl, "READY");
                     h->ui_label_set_color(sub_lbl, HEX_TEXT_DIM);
                     h->ui_unlock();
@@ -615,10 +602,6 @@ static void run_countdown(timer_app_t *app)
                     int32_t sec_left = (int32_t)((rem_ms + 999LL) / 1000LL);
                     format_dur_spoken(sec_left, dur_sp, sizeof(dur_sp));
                     h->tts_speak(dur_sp);
-                } else if (in.key == FOLO_IN_UP) {
-                    adjust_volume_step(h, +5, vol_lbl);
-                } else if (in.key == FOLO_IN_DOWN) {
-                    adjust_volume_step(h, -5, vol_lbl);
                 }
             }
         }
@@ -655,7 +638,7 @@ static void run_stopwatch(timer_app_t *app)
 {
     const folo_host_api_t *h = app->h;
     ring_clock_t ck;
-    folo_ui_obj_t icon_obj = NULL, vol_lbl = NULL, tenth_lbl = NULL, lap_lbl[2] = {NULL};
+    folo_ui_obj_t icon_obj = NULL, tenth_lbl = NULL, lap_lbl[2] = {NULL};
 
     bool running = false;
     uint32_t elapsed_ms = 0;
@@ -665,10 +648,7 @@ static void run_stopwatch(timer_app_t *app)
 
     if (h->ui_lock(200)) {
         h->ui_clear(HEX_BG);
-        h->ui_label(NULL, 20, HEADER_Y - 1, 130, "STOPWATCH", 16, HEX_ACCENT, FOLO_ALIGN_LEFT);
-        char vbuf[16];
-        snprintf(vbuf, sizeof(vbuf), "V%u%%", (unsigned)h->get_volume());
-        vol_lbl = h->ui_label(NULL, 152, HEADER_Y + 2, 50, vbuf, 12, HEX_TEXT_DIM, FOLO_ALIGN_RIGHT);
+        h->ui_label(NULL, 20, HEADER_Y - 1, 160, "STOPWATCH", 16, HEX_ACCENT, FOLO_ALIGN_LEFT);
         icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_stop, HEX_TEXT_DIM, HEX_BG);
         h->ui_box(NULL, 20, 38, 200, 1, HEX_BORDER, HEX_BORDER, 0, 0);
 
@@ -757,10 +737,6 @@ static void run_stopwatch(timer_app_t *app)
                     for (int i = 0; i < 2; i++) h->ui_label_set_text(lap_lbl[i], "");
                     h->ui_unlock();
                 }
-            } else if (in.key == FOLO_IN_UP) {
-                adjust_volume_step(h, +5, vol_lbl);
-            } else if (in.key == FOLO_IN_DOWN) {
-                adjust_volume_step(h, -5, vol_lbl);
             }
         }
 
@@ -794,7 +770,7 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
 {
     const folo_host_api_t *h = app->h;
     ring_clock_t ck;
-    folo_ui_obj_t hdr_lbl = NULL, icon_obj = NULL, vol_lbl = NULL, phase_lbl = NULL, st_lbl = NULL;
+    folo_ui_obj_t hdr_lbl = NULL, icon_obj = NULL, phase_lbl = NULL, st_lbl = NULL;
 
     bool in_work = true;
     int32_t cur_round = 1;
@@ -804,15 +780,12 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
     bool ringing = false;
     uint32_t last_ms = h->millis();
     uint32_t next_ring_ms = 0;
-    uint32_t ring_end_ms = 0;
+    int rings_left = 0;
     int last_beep_sec = -1;
 
     if (h->ui_lock(200)) {
         h->ui_clear(HEX_BG);
-        hdr_lbl = h->ui_label(NULL, 20, HEADER_Y - 1, 130, mode_title, 16, HEX_ACCENT, FOLO_ALIGN_LEFT);
-        char vbuf[16];
-        snprintf(vbuf, sizeof(vbuf), "V%u%%", (unsigned)h->get_volume());
-        vol_lbl = h->ui_label(NULL, 152, HEADER_Y + 2, 50, vbuf, 12, HEX_TEXT_DIM, FOLO_ALIGN_RIGHT);
+        hdr_lbl = h->ui_label(NULL, 20, HEADER_Y - 1, 160, mode_title, 16, HEX_ACCENT, FOLO_ALIGN_LEFT);
         icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12, k_icon_play, HEX_TEXT, HEX_BG);
         h->ui_box(NULL, 20, 38, 200, 1, HEX_BORDER, HEX_BORDER, 0, 0);
 
@@ -866,8 +839,8 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                     rem_ms = 0;
                     ringing = true;
                     h->wake_screen();
+                    rings_left = 1;
                     next_ring_ms = now;
-                    ring_end_ms = now + 30000U;
                 }
 
                 if (h->ui_lock(150)) {
@@ -897,12 +870,14 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
 
         if (ringing) {
             if ((int32_t)(now - next_ring_ms) >= 0) {
-                play_ringtone(h, app->ringtone, false);
-                next_ring_ms = h->millis() + 1000U;
-            }
-            if ((int32_t)(now - ring_end_ms) >= 0) {
-                h->set_idle_mode(FOLO_IDLE_DEEP_SLEEP);
-                break;
+                if (rings_left > 0) {
+                    play_ringtone(h, app->ringtone, false);
+                    rings_left--;
+                    next_ring_ms = h->millis() + 1200U;
+                } else {
+                    h->set_idle_mode(FOLO_IDLE_DEEP_SLEEP);
+                    break;
+                }
             }
         }
 
@@ -936,10 +911,6 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                 char dsp[48];
                 format_dur_spoken((int32_t)((rem_ms + 999LL) / 1000LL), dsp, sizeof(dsp));
                 h->tts_speak(dsp);
-            } else if (in.key == FOLO_IN_UP) {
-                adjust_volume_step(h, +5, vol_lbl);
-            } else if (in.key == FOLO_IN_DOWN) {
-                adjust_volume_step(h, -5, vol_lbl);
             }
         }
 
@@ -1048,15 +1019,15 @@ static void run_cycle_submenu(timer_app_t *app, const char *title, const char *t
                     int y = i * (ROW_H + ROW_GAP);
                     char vbuf[16];
                     sub_format_val(&items[i], vbuf, sizeof(vbuf));
-                    card[i] = h->ui_box(body, 0, y, SAFE_W, ROW_H, HEX_CARD, HEX_ACCENT, 0, 10);
+                    card[i] = h->ui_box(body, 0, y, SAFE_W, ROW_H, HEX_CARD, HEX_CARD, 1, 10);
                     tl[i]   = h->ui_label(card[i], 8, 10, 130, items[i].label, 16, HEX_TEXT_DIM, FOLO_ALIGN_LEFT);
                     vl[i]   = h->ui_label(card[i], 138, 10, 70, vbuf, 16, HEX_ACCENT, FOLO_ALIGN_RIGHT);
                 }
                 for (int i = 0; i < 5; i++) {
                     bool sel = (i == cur);
                     uint32_t bg = (sel && editing) ? HEX_CARD_EDIT : (sel ? HEX_CARD_SEL : HEX_CARD);
-                    uint32_t bc = (sel && editing) ? HEX_RED : HEX_ACCENT;
-                    h->ui_obj_set_style(card[i], bg, bc, sel ? 1 : 0);
+                    uint32_t bc = (sel && editing) ? HEX_RED : (sel ? HEX_ACCENT : HEX_CARD);
+                    h->ui_obj_set_style(card[i], bg, bc, 1);
                     h->ui_label_set_color(tl[i], sel ? HEX_TEXT : HEX_TEXT_DIM);
                 }
                 h->ui_unlock();
@@ -1138,8 +1109,8 @@ static void run_cycle_submenu(timer_app_t *app, const char *title, const char *t
             for (int i = 0; i < 5; i++) {
                 bool sel = (i == cur);
                 uint32_t bg = (sel && editing) ? HEX_CARD_EDIT : (sel ? HEX_CARD_SEL : HEX_CARD);
-                uint32_t bc = (sel && editing) ? HEX_RED : HEX_ACCENT;
-                h->ui_obj_set_style(card[i], bg, bc, sel ? 1 : 0);
+                uint32_t bc = (sel && editing) ? HEX_RED : (sel ? HEX_ACCENT : HEX_CARD);
+                h->ui_obj_set_style(card[i], bg, bc, 1);
                 h->ui_label_set_color(tl[i], sel ? HEX_TEXT : HEX_TEXT_DIM);
                 char vbuf[16];
                 sub_format_val(&items[i], vbuf, sizeof(vbuf));
@@ -1242,15 +1213,15 @@ int folo_app_main(const folo_host_api_t *host)
                     char vbuf[16];
                     uint32_t vcol = HEX_TEXT_DIM;
                     get_main_row(&s_app, i, &title, vbuf, sizeof(vbuf), &vcol);
-                    card[i] = host->ui_box(body, 0, y, SAFE_W, ROW_H, HEX_CARD, HEX_ACCENT, 0, 10);
+                    card[i] = host->ui_box(body, 0, y, SAFE_W, ROW_H, HEX_CARD, HEX_CARD, 1, 10);
                     tl[i]   = host->ui_label(card[i], 8, 10, 130, title, 16, HEX_TEXT_DIM, FOLO_ALIGN_LEFT);
                     vl[i]   = host->ui_label(card[i], 138, 10, 70, vbuf, 16, vcol, FOLO_ALIGN_RIGHT);
                 }
                 for (int i = 0; i < 6; i++) {
                     bool sel = (i == s_app.cursor);
                     uint32_t bg = (sel && s_app.editing) ? HEX_CARD_EDIT : (sel ? HEX_CARD_SEL : HEX_CARD);
-                    uint32_t bc = (sel && s_app.editing) ? HEX_RED : HEX_ACCENT;
-                    host->ui_obj_set_style(card[i], bg, bc, sel ? 1 : 0);
+                    uint32_t bc = (sel && s_app.editing) ? HEX_RED : (sel ? HEX_ACCENT : HEX_CARD);
+                    host->ui_obj_set_style(card[i], bg, bc, 1);
                     host->ui_label_set_color(tl[i], sel ? HEX_TEXT : HEX_TEXT_DIM);
                 }
                 host->ui_unlock();
@@ -1333,8 +1304,8 @@ int folo_app_main(const folo_host_api_t *host)
             for (int i = 0; i < 6; i++) {
                 bool sel = (i == s_app.cursor);
                 uint32_t bg = (sel && s_app.editing) ? HEX_CARD_EDIT : (sel ? HEX_CARD_SEL : HEX_CARD);
-                uint32_t bc = (sel && s_app.editing) ? HEX_RED : HEX_ACCENT;
-                host->ui_obj_set_style(card[i], bg, bc, sel ? 1 : 0);
+                uint32_t bc = (sel && s_app.editing) ? HEX_RED : (sel ? HEX_ACCENT : HEX_CARD);
+                host->ui_obj_set_style(card[i], bg, bc, 1);
                 host->ui_label_set_color(tl[i], sel ? HEX_TEXT : HEX_TEXT_DIM);
                 const char *title = "";
                 char vbuf[16];

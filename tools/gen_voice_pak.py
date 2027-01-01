@@ -222,7 +222,7 @@ CLIPS = {
     "rest": "Rest.",
     "rounds": "Rounds.",
     "lap": "Lap.",
-    "resume": "Resume.",
+    "resume": "resume!",
     "reset": "Reset.",
     "minute": "Minute.",
     "second": "Second.",

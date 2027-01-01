@@ -1505,7 +1505,7 @@ static void ui_render_list(gallery_t *app, bool force_rebuild)
                 snprintf(title, sizeof(title), "Exit");
             }
 
-            folo_ui_obj_t card = h->ui_box(app->body, 0, y, SAFE_W, ROW_H, HEX_CARD, HEX_ACCENT, 0, 10);
+            folo_ui_obj_t card = h->ui_box(app->body, 0, y, SAFE_W, ROW_H, HEX_CARD, HEX_CARD, 1, 10);
             folo_ui_obj_t tl   = h->ui_label(card, 8, 10, 150, title, 16, HEX_TEXT_DIM, FOLO_ALIGN_LEFT);
             folo_ui_obj_t vl   = h->ui_label(card, 158, 10, 50, tag, 16, vcol, FOLO_ALIGN_RIGHT);
 
@@ -1520,7 +1520,8 @@ static void ui_render_list(gallery_t *app, bool force_rebuild)
     for (int slot = 0; slot < app->row_count; slot++) {
         int idx = app->row_map[slot];
         bool sel = (idx == app->cursor);
-        h->ui_obj_set_style(app->row_card[slot], sel ? HEX_CARD_SEL : HEX_CARD, HEX_ACCENT, sel ? 1 : 0);
+        h->ui_obj_set_style(app->row_card[slot], sel ? HEX_CARD_SEL : HEX_CARD,
+                            sel ? HEX_ACCENT : HEX_CARD, 1);
         h->ui_label_set_color(app->row_title[slot], sel ? HEX_TEXT : HEX_TEXT_DIM);
     }
 
