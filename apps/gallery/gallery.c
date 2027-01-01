@@ -1205,7 +1205,6 @@ static view_nav_t run_mjpeg_viewer(const folo_host_api_t *h, const char *path)
     int frame_count = 0;
     uint32_t stat_t0 = h->millis();
     int stat_frames = 0;
-    bool paused = false;
     bool done = false;
     view_nav_t nav = VIEW_BACK;
 
@@ -1288,23 +1287,15 @@ static view_nav_t run_mjpeg_viewer(const folo_host_api_t *h, const char *path)
             }
         }
 
-        // Smooth 24 FPS pacing (41 ms/frame) + responsive input polling
+        // Smooth 24 FPS pacing (41 ms/frame) + responsive input polling (OK/BACK returns to list like JPEG)
         uint32_t target = t0 + 41U;
         do {
             uint32_t poll_ms = 0;
-            if (paused) {
-                poll_ms = 25;
-            } else {
-                int32_t rem = (int32_t)(target - h->millis());
-                if (rem > 0) poll_ms = (uint32_t)(rem > 20 ? 20 : rem);
-            }
+            int32_t rem = (int32_t)(target - h->millis());
+            if (rem > 0) poll_ms = (uint32_t)(rem > 20 ? 20 : rem);
             folo_app_input_t in;
             if (h->poll_input(&in, poll_ms)) {
-                if (in.key == FOLO_IN_OK) {
-                    paused = !paused;
-                    h->tts_speak(paused ? "Pause" : "Play");
-                    if (!paused) target = h->millis() + 41U;
-                } else if (in.key == FOLO_IN_LEFT || in.key == FOLO_IN_UP) {
+                if (in.key == FOLO_IN_LEFT || in.key == FOLO_IN_UP) {
                     nav = VIEW_PREV;
                     done = true;
                     break;
@@ -1312,13 +1303,13 @@ static view_nav_t run_mjpeg_viewer(const folo_host_api_t *h, const char *path)
                     nav = VIEW_NEXT;
                     done = true;
                     break;
-                } else if (in.key == FOLO_IN_BACK) {
+                } else if (in.key == FOLO_IN_BACK || in.key == FOLO_IN_OK) {
                     nav = VIEW_BACK;
                     done = true;
                     break;
                 }
             }
-        } while (paused || (int32_t)(target - h->millis()) > 0);
+        } while ((int32_t)(target - h->millis()) > 0);
     }
 
     free(fb); free(band);
