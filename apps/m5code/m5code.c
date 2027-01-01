@@ -81,6 +81,7 @@ typedef enum {
     TR_TOGGLE_PAUSE,
     TR_PREV,
     TR_NEXT,
+    TR_SPEAK,
     TR_EXIT,
 } tr_cmd_t;
 
@@ -88,7 +89,6 @@ typedef struct {
     const folo_host_api_t *h;
 
     // Persistent settings
-    int32_t cfg_volume;        // 0..31
     int32_t cfg_tone;          // 300..900 Hz (step 5)
     int32_t cfg_wpm;           // 10..60
     int32_t cfg_eff_wpm;       // 5..60 (<= cfg_wpm)
@@ -96,7 +96,8 @@ typedef struct {
     int32_t cfg_lesson;        // 0..2
     int32_t cfg_groups;        // 1..99
     int32_t cfg_length;        // 1..10
-    int32_t cfg_worddisp;      // 0=Each Wd., 1=Each Les.
+    int32_t cfg_worddisp;      // 0=Word, 1=Lesson
+    int32_t cfg_readout;       // 0=Manual (default), 1=Auto
 
     // Runtime state
     int cursor;
@@ -106,7 +107,6 @@ typedef struct {
     bool in_training;
     bool playing;
     bool stop_req;
-    bool vol_dirty;
     tr_cmd_t tr_cmd;
     bool exit_req;
 
@@ -133,6 +133,7 @@ typedef struct {
 
 static const char *const OPT_LESSON[3] = { "Ltr Grps", "Words", "Callsigns" };
 static const char *const OPT_WORDDISP[2] = { "Word", "Lesson" };
+static const char *const OPT_READOUT[2] = { "Manual", "Auto" };
 
 // 12x12 MSB-first 1-bit icons (2 bytes/row = 24 bytes each, identical bounding box)
 static const uint8_t ICON_PLAY_12[24] = {
@@ -238,17 +239,9 @@ static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi)
     return v;
 }
 
-static void settings_apply_hw(app_t *app)
-{
-    uint8_t vol_pct = (uint8_t)((app->cfg_volume * 100) / 31);
-    app->h->set_volume(vol_pct);
-}
-
 static void settings_load(app_t *app)
 {
     const folo_host_api_t *h = app->h;
-    int32_t host_vol = ((int32_t)h->get_volume() * 31 + 50) / 100;
-    app->cfg_volume        = clamp_i32(h->kv_get_i32(NVS_NS, "vol", host_vol), 0, 31);
     app->cfg_tone          = clamp_i32(h->kv_get_i32(NVS_NS, "tone", 600), 300, 900);
     app->cfg_wpm           = clamp_i32(h->kv_get_i32(NVS_NS, "wpm", 25), 10, 60);
     app->cfg_eff_wpm       = clamp_i32(h->kv_get_i32(NVS_NS, "effwpm", 17), 5, app->cfg_wpm);
@@ -257,12 +250,12 @@ static void settings_load(app_t *app)
     app->cfg_length        = clamp_i32(h->kv_get_i32(NVS_NS, "length", 5), 1, 10);
     app->cfg_lesson        = clamp_i32(h->kv_get_i32(NVS_NS, "lesson", 0), 0, 2);
     app->cfg_worddisp      = clamp_i32(h->kv_get_i32(NVS_NS, "wdisp", 0), 0, 1);
+    app->cfg_readout       = clamp_i32(h->kv_get_i32(NVS_NS, "readout", 0), 0, 1);
 }
 
 static void settings_save(app_t *app)
 {
     const folo_host_api_t *h = app->h;
-    h->kv_set_i32(NVS_NS, "vol",     app->cfg_volume);
     h->kv_set_i32(NVS_NS, "tone",    app->cfg_tone);
     h->kv_set_i32(NVS_NS, "wpm",     app->cfg_wpm);
     h->kv_set_i32(NVS_NS, "effwpm",  app->cfg_eff_wpm);
@@ -271,6 +264,7 @@ static void settings_save(app_t *app)
     h->kv_set_i32(NVS_NS, "length",  app->cfg_length);
     h->kv_set_i32(NVS_NS, "lesson",  app->cfg_lesson);
     h->kv_set_i32(NVS_NS, "wdisp",   app->cfg_worddisp);
+    h->kv_set_i32(NVS_NS, "readout", app->cfg_readout);
 }
 
 static void sfx_arrow(app_t *app)
@@ -301,37 +295,24 @@ static inline int16_t lut_sample(const app_t *app, uint32_t phase)
     return (int16_t)(a + (((b - a) * frac) >> 8));
 }
 
-static void training_update_hdr_right(app_t *app)
-{
-    char rbuf[24];
-    snprintf(rbuf, sizeof(rbuf), "%d/%d V%02d",
-             (int)app->cfg_wpm, (int)app->cfg_eff_wpm, (int)app->cfg_volume);
-    if (app->h->ui_lock(30)) {
-        app->h->ui_label_set_text(app->hdr_right, rbuf);
-        app->h->ui_unlock();
-    }
-}
-
-static void training_adjust_volume(app_t *app, int delta)
-{
-    int32_t nv = clamp_i32(app->cfg_volume + delta, 0, 31);
-    if (nv != app->cfg_volume) {
-        app->cfg_volume = nv;
-        app->vol_dirty = true;
-        settings_apply_hw(app);
-        training_update_hdr_right(app);
-    }
-}
-
 static tr_cmd_t map_training_input(app_t *app, const folo_app_input_t *in)
 {
+    (void)app;
     if (!in) return TR_NONE;
     switch (in->key) {
     case FOLO_IN_OK:    return TR_TOGGLE_PAUSE;
-    case FOLO_IN_UP:    training_adjust_volume(app, +1); return TR_NONE;
-    case FOLO_IN_DOWN:  training_adjust_volume(app, -1); return TR_NONE;
     case FOLO_IN_LEFT:  return TR_PREV;
     case FOLO_IN_RIGHT: return TR_NEXT;
+    case FOLO_IN_UP:
+        if (in->from_remote) return TR_SPEAK;
+        if (in->long_press)  return TR_SPEAK;
+        if (in->repeat)      return TR_NONE;
+        return TR_PREV;
+    case FOLO_IN_DOWN:
+        if (in->from_remote) return TR_SPEAK;
+        if (in->long_press)  return TR_SPEAK;
+        if (in->repeat)      return TR_NONE;
+        return TR_NEXT;
     case FOLO_IN_BACK:  return TR_EXIT;
     default:            return TR_NONE;
     }
@@ -545,7 +526,6 @@ static int build_menu_items(app_t *app, menu_item_t *out)
 {
     int n = 0;
     out[n++] = (menu_item_t){ "Training",     ITEM_ACTION, NULL,                  0,  0, 0, NULL,         0, ACT_TRAINING };
-    out[n++] = (menu_item_t){ "Volume",       ITEM_INT,    &app->cfg_volume,      0, 31, 1, NULL,         0, ACT_NONE };
     out[n++] = (menu_item_t){ "Tone",         ITEM_INT,    &app->cfg_tone,      300,900, 5, NULL,         0, ACT_NONE };
     out[n++] = (menu_item_t){ "WPM",          ITEM_INT,    &app->cfg_wpm,        10, 60, 1, NULL,         0, ACT_NONE };
     out[n++] = (menu_item_t){ "Eff WPM",      ITEM_INT,    &app->cfg_eff_wpm,     5, 60, 1, NULL,         0, ACT_NONE };
@@ -554,6 +534,7 @@ static int build_menu_items(app_t *app, menu_item_t *out)
     out[n++] = (menu_item_t){ "Groups",       ITEM_INT,    &app->cfg_groups,      1, 99, 1, NULL,         0, ACT_NONE };
     out[n++] = (menu_item_t){ "Ltr Length",   ITEM_INT,    &app->cfg_length,      1, 10, 1, NULL,         0, ACT_NONE };
     out[n++] = (menu_item_t){ "Word Display", ITEM_ENUM,   &app->cfg_worddisp,    0,  1, 1, OPT_WORDDISP, 2, ACT_NONE };
+    out[n++] = (menu_item_t){ "Readout",      ITEM_ENUM,   &app->cfg_readout,     0,  1, 1, OPT_READOUT,  2, ACT_NONE };
     out[n++] = (menu_item_t){ "Exit",         ITEM_ACTION, NULL,                  0,  0, 0, NULL,         0, ACT_EXIT_OS };
     return n;
 }
@@ -571,7 +552,6 @@ static void format_val(const menu_item_t *it, char *buf, size_t sz)
         return;
     }
     if (strcmp(it->label, "Tone") == 0) snprintf(buf, sz, "%d Hz", (int)*it->val);
-    else if (strcmp(it->label, "Volume") == 0) snprintf(buf, sz, "%02d", (int)*it->val);
     else if (strcmp(it->label, "Extra WSp") == 0) {
         if (*it->val == 0) snprintf(buf, sz, "0");
         else snprintf(buf, sz, "+%d", (int)*it->val);
@@ -793,8 +773,8 @@ static void run_training_session(app_t *app)
         snprintf(lbuf, sizeof(lbuf), "Words(%d)", app->item_total);
     else
         snprintf(lbuf, sizeof(lbuf), "Call(%d)", app->item_total);
-    snprintf(rbuf, sizeof(rbuf), "%d/%d V%02d",
-             (int)app->cfg_wpm, (int)app->cfg_eff_wpm, (int)app->cfg_volume);
+    snprintf(rbuf, sizeof(rbuf), "%d/%d",
+             (int)app->cfg_wpm, (int)app->cfg_eff_wpm);
 
     folo_ui_obj_t icon_play = NULL;
     folo_ui_obj_t icon_pause = NULL;
@@ -831,6 +811,7 @@ static void run_training_session(app_t *app)
     bool paused = false;
     bool finished = false;
     bool lesson_spoken = false;
+    bool speak_on_pause = false;
     bool exit_training = false;
     uint32_t last_prev_ms = 0;
 
@@ -848,26 +829,34 @@ static void run_training_session(app_t *app)
                     h->ui_label_set_text(text_lbl, reveal_buf);
                 } else {
                     snprintf(st, sizeof(st), "%d/%d", idx + 1, app->item_total);
+                    if (speak_on_pause && app->cfg_worddisp == 0) {
+                        format_revealed_words(app, revealed, reveal_buf, sizeof(reveal_buf));
+                        h->ui_label_set_color(text_lbl, HEX_TEXT);
+                        h->ui_label_set_text(text_lbl, reveal_buf);
+                    }
                 }
                 h->ui_label_set_text(count_lbl, st);
                 h->ui_unlock();
             }
 
-            // Sync with Word Display = Lesson: speak all revealed items once when lesson finishes
+            if (speak_on_pause) {
+                speak_on_pause = false;
+                if (h->tts_is_enabled()) {
+                    tts_speak_training_item(app, app->items[idx]);
+                }
+            }
+
+            // Auto readout for Word Display = Lesson only when Readout = Auto (1)
             int speak_idx = 0;
             uint32_t next_speak_ms = 0;
-            bool speaking_lesson = (finished && app->cfg_worddisp == 1 && !lesson_spoken && h->tts_is_enabled());
+            bool speaking_lesson = (finished && app->cfg_worddisp == 1 && app->cfg_readout == 1 &&
+                                    !lesson_spoken && h->tts_is_enabled());
             if (speaking_lesson) {
                 lesson_spoken = true;
                 next_speak_ms = h->millis() + 120;
             }
 
             while (paused || finished) {
-                if (app->vol_dirty) {
-                    app->vol_dirty = false;
-                    settings_save(app);
-                }
-
                 if (speaking_lesson && !h->tts_is_speaking()) {
                     if (speak_idx < revealed) {
                         if ((int32_t)(h->millis() - next_speak_ms) >= 0) {
@@ -890,7 +879,26 @@ static void run_training_session(app_t *app)
                     h->tts_stop();
                     exit_training = true;
                     break;
+                } else if (cmd == TR_SPEAK) {
+                    h->tts_stop();
+                    if (finished) {
+                        speak_idx = 0;
+                        speaking_lesson = (revealed > 0 && h->tts_is_enabled());
+                        next_speak_ms = h->millis();
+                    } else if (h->tts_is_enabled()) {
+                        if (app->cfg_worddisp == 0 && idx + 1 > revealed) {
+                            revealed = idx + 1;
+                            if (h->ui_lock(100)) {
+                                format_revealed_words(app, revealed, reveal_buf, sizeof(reveal_buf));
+                                h->ui_label_set_color(text_lbl, HEX_TEXT);
+                                h->ui_label_set_text(text_lbl, reveal_buf);
+                                h->ui_unlock();
+                            }
+                        }
+                        tts_speak_training_item(app, app->items[idx]);
+                    }
                 } else if (cmd == TR_TOGGLE_PAUSE) {
+                    h->tts_stop();
                     if (finished) {
                         idx = 0;
                         finished = false;
@@ -899,6 +907,7 @@ static void run_training_session(app_t *app)
                     paused = false;
                     break;
                 } else if (cmd == TR_PREV) {
+                    h->tts_stop();
                     uint32_t now = h->millis();
                     if (finished) {
                         idx = app->item_total - 1;
@@ -914,6 +923,7 @@ static void run_training_session(app_t *app)
                     paused = false;
                     break;
                 } else if (cmd == TR_NEXT) {
+                    h->tts_stop();
                     last_prev_ms = 0;
                     if (finished || idx + 1 >= app->item_total) {
                         session_generate(app);
@@ -956,7 +966,7 @@ static void run_training_session(app_t *app)
             cw_play_string(app, app->items[idx]);
         }
 
-        // If word finished naturally (not interrupted), reveal it & speak in sync with Word Display
+        // If word finished naturally (not interrupted), reveal it; auto-speak only if Readout == Auto
         if (!app->stop_req) {
             if (idx + 1 > revealed) revealed = idx + 1;
             cw_play_silence(app, 45);
@@ -967,7 +977,7 @@ static void run_training_session(app_t *app)
                     h->ui_label_set_text(text_lbl, reveal_buf);
                     h->ui_unlock();
                 }
-                if (h->tts_is_enabled()) {
+                if (app->cfg_readout == 1 && h->tts_is_enabled()) {
                     tts_speak_training_item(app, app->items[idx]);
                     tts_wait_interruptible(app);
                 }
@@ -988,6 +998,10 @@ static void run_training_session(app_t *app)
             if (cmd == TR_EXIT) {
                 exit_training = true;
             } else if (cmd == TR_TOGGLE_PAUSE) {
+                paused = true;
+            } else if (cmd == TR_SPEAK) {
+                if (app->cfg_worddisp == 0 && idx + 1 > revealed) revealed = idx + 1;
+                speak_on_pause = true;
                 paused = true;
             } else if (cmd == TR_PREV) {
                 uint32_t now = h->millis();
@@ -1022,10 +1036,6 @@ static void run_training_session(app_t *app)
     }
 
     h->audio_flush_silence();
-    if (app->vol_dirty) {
-        app->vol_dirty = false;
-        settings_save(app);
-    }
     app->playing = false;
     app->in_training = false;
     app->built_top = -1;
@@ -1044,12 +1054,9 @@ int folo_app_main(const folo_host_api_t *host)
     s_app.h = host;
     s_app.built_top = -1;
 
-    uint8_t saved_host_vol = host->get_volume();
-
     host->log_info(TAG, "M5Code ELF started!");
     cw_audio_init(&s_app);
     settings_load(&s_app);
-    settings_apply_hw(&s_app);
 
     static menu_item_t items[14];
     int item_count = build_menu_items(&s_app, items);
@@ -1087,7 +1094,6 @@ int folo_app_main(const folo_host_api_t *host)
                     }
                     if (s_app.cfg_eff_wpm > s_app.cfg_wpm) s_app.cfg_eff_wpm = s_app.cfg_wpm;
                     if (*it->val != old_v) {
-                        settings_apply_hw(&s_app);
                         settings_save(&s_app);
                     }
                     sfx_arrow(&s_app);
@@ -1134,7 +1140,6 @@ int folo_app_main(const folo_host_api_t *host)
 
                 if (s_app.cfg_eff_wpm > s_app.cfg_wpm) s_app.cfg_eff_wpm = s_app.cfg_wpm;
                 if (it->val && *it->val != old_v) {
-                    settings_apply_hw(&s_app);
                     settings_save(&s_app);
                 }
                 ui_render_menu(&s_app, items, item_count, false);
@@ -1144,7 +1149,6 @@ int folo_app_main(const folo_host_api_t *host)
     }
 
     settings_save(&s_app);
-    host->set_volume(saved_host_vol);
     host->log_info(TAG, "M5Code ELF exiting cleanly");
     return 0;
 }

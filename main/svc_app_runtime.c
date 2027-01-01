@@ -113,6 +113,7 @@ static bool rt_poll_input(folo_app_input_t *out, uint32_t timeout_ms)
                 bsp_display_set_screen_off(false);
                 continue;
             }
+            out->from_remote = true;
             switch (ract) {
             case FOLO_REM_ACT_UP:    out->key = FOLO_IN_UP;    return true;
             case FOLO_REM_ACT_DOWN:  out->key = FOLO_IN_DOWN;  return true;

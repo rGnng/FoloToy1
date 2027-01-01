@@ -97,6 +97,7 @@ typedef struct {
     folo_input_key_t key;
     bool repeat;
     bool long_press;
+    bool from_remote;
 } folo_app_input_t;
 
 typedef struct {
