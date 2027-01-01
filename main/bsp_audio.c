@@ -9,16 +9,18 @@
 #include "freertos/semphr.h"
 #include "driver/i2s_std.h"
 #include "driver/gpio.h"
+#include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 
 static const char *TAG = "bsp_audio";
 
-#define AUDIO_SAMPLE_RATE   16000
-#define AUDIO_MCLK_MULT     256
-#define AUDIO_CHUNK_FRAMES  240   // 15 ms per DMA descriptor (8 x 15ms = 120 ms hardware FIFO)
-#define AUDIO_DMA_DESCS     8
+#define AUDIO_SAMPLE_RATE       16000
+#define AUDIO_MCLK_MULT         256
+#define AUDIO_CHUNK_FRAMES      240   // 15 ms per DMA descriptor (8 x 15ms = 120 ms hardware FIFO)
+#define AUDIO_DMA_DESCS         8
+#define AUDIO_IDLE_STANDBY_US   3000000LL // Auto-suspend ES8311 + I2S after 3s idle to save ~10mA & release PM lock
 
 typedef struct {
     uint16_t freq_hz;
@@ -37,7 +39,17 @@ static const audio_codec_data_if_t *s_data_if = NULL;
 static const audio_codec_gpio_if_t *s_gpio_if = NULL;
 static QueueHandle_t s_tone_queue = NULL;
 static SemaphoreHandle_t s_codec_lock = NULL;
+static esp_timer_handle_t s_idle_timer = NULL;
 static uint8_t s_volume_pct = 65;
+static bool s_audio_active = false;
+static int64_t s_last_audio_us = 0;
+
+static const esp_codec_dev_sample_info_t s_audio_fs = {
+    .bits_per_sample = I2S_DATA_BIT_WIDTH_16BIT,
+    .channel = 2,
+    .channel_mask = 0x03,
+    .sample_rate = AUDIO_SAMPLE_RATE,
+};
 
 // Precomputed 256-entry sine LUT (zero soft-float math during real-time audio!)
 static int16_t s_sine_lut[256];
@@ -110,24 +122,92 @@ static void play_single_tone_locked(uint16_t freq_hz, uint16_t duration_ms)
     }
 }
 
+static void audio_schedule_standby(void)
+{
+    s_last_audio_us = esp_timer_get_time();
+    if (s_idle_timer) {
+        esp_timer_stop(s_idle_timer);
+        esp_timer_start_once(s_idle_timer, AUDIO_IDLE_STANDBY_US);
+    }
+}
+
+static void audio_idle_timer_cb(void *arg)
+{
+    (void)arg;
+    if (!s_tone_queue) return;
+    // Sentinel req (freq_hz == 0) wakes audio_tone_task to enter standby cleanly
+    tone_req_t sentinel = {0};
+    xQueueSend(s_tone_queue, &sentinel, 0);
+}
+
+static bool audio_ensure_active_locked(void)
+{
+    if (!s_codec) return false;
+    if (!s_audio_active) {
+        esp_codec_dev_sample_info_t fs = s_audio_fs;
+        if (esp_codec_dev_open(s_codec, &fs) != ESP_CODEC_DEV_OK) {
+            ESP_LOGW(TAG, "ES8311 wake reopen failed");
+            return false;
+        }
+        esp_codec_dev_set_out_mute(s_codec, true);
+        write_silence_frames_locked(AUDIO_CHUNK_FRAMES * 2); // 30 ms pop-free settle
+        if (s_volume_pct == 0) {
+            esp_codec_dev_set_out_mute(s_codec, true);
+        } else {
+            esp_codec_dev_set_out_mute(s_codec, false);
+            esp_codec_dev_set_out_vol(s_codec, (int)s_volume_pct);
+        }
+        s_audio_active = true;
+    }
+    return true;
+}
+
+static void audio_enter_standby_locked(void)
+{
+    if (!s_codec || !s_audio_active) return;
+    esp_codec_dev_set_out_mute(s_codec, true);
+    write_silence_frames_locked(AUDIO_CHUNK_FRAMES * 2);
+    esp_codec_dev_close(s_codec); // Suspends ES8311 & disables I2S TX (releases PM lock)
+    s_audio_active = false;
+    ESP_LOGD(TAG, "Audio entered idle standby");
+}
+
 static void audio_tone_task(void *arg)
 {
     tone_req_t req;
     while (1) {
         if (xQueueReceive(s_tone_queue, &req, portMAX_DELAY) != pdTRUE) continue;
-        if (!s_codec || s_volume_pct == 0 || req.freq_hz == 0 || req.duration_ms == 0) continue;
+        if (!s_codec) continue;
+
+        // Standby sentinel from idle one-shot timer
+        if (req.freq_hz == 0 && req.duration_ms == 0) {
+            if (s_audio_active && (esp_timer_get_time() - s_last_audio_us) >= (AUDIO_IDLE_STANDBY_US - 100000LL)) {
+                if (xSemaphoreTake(s_codec_lock, 0) == pdTRUE) {
+                    if (s_audio_active && (esp_timer_get_time() - s_last_audio_us) >= (AUDIO_IDLE_STANDBY_US - 100000LL)) {
+                        audio_enter_standby_locked();
+                    }
+                    xSemaphoreGive(s_codec_lock);
+                }
+            }
+            continue;
+        }
+
+        if (s_volume_pct == 0 || req.freq_hz == 0 || req.duration_ms == 0) continue;
 
         if (xSemaphoreTake(s_codec_lock, pdMS_TO_TICKS(300)) != pdTRUE) continue;
 
-        play_single_tone_locked(req.freq_hz, req.duration_ms);
-        if (req.freq2_hz > 0 && req.duration2_ms > 0) {
-            if (req.gap_ms > 0) {
-                write_silence_frames_locked((AUDIO_SAMPLE_RATE * (int)req.gap_ms) / 1000);
+        if (audio_ensure_active_locked()) {
+            play_single_tone_locked(req.freq_hz, req.duration_ms);
+            if (req.freq2_hz > 0 && req.duration2_ms > 0) {
+                if (req.gap_ms > 0) {
+                    write_silence_frames_locked((AUDIO_SAMPLE_RATE * (int)req.gap_ms) / 1000);
+                }
+                play_single_tone_locked(req.freq2_hz, req.duration2_ms);
             }
-            play_single_tone_locked(req.freq2_hz, req.duration2_ms);
+            // Flush 45 ms of clean silence so DMA ring drains with zero residual click
+            write_silence_frames_locked(AUDIO_CHUNK_FRAMES * 3);
+            audio_schedule_standby();
         }
-        // Flush 45 ms of clean silence so DMA ring drains with zero residual click
-        write_silence_frames_locked(AUDIO_CHUNK_FRAMES * 3);
 
         xSemaphoreGive(s_codec_lock);
     }
@@ -207,18 +287,15 @@ esp_err_t bsp_audio_init(uint8_t initial_vol_pct)
     };
     s_codec = esp_codec_dev_new(&dev_cfg);
     if (!s_codec) return ESP_FAIL;
+    esp_codec_set_disable_when_closed(s_codec, true);
 
-    esp_codec_dev_sample_info_t fs = {
-        .bits_per_sample = I2S_DATA_BIT_WIDTH_16BIT,
-        .channel = 2,
-        .channel_mask = 0x03,
-        .sample_rate = AUDIO_SAMPLE_RATE,
-    };
+    esp_codec_dev_sample_info_t fs = s_audio_fs;
     int ret = esp_codec_dev_open(s_codec, &fs);
     if (ret != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "esp_codec_dev_open failed: %d", ret);
         return ESP_FAIL;
     }
+    s_audio_active = true;
 
     // Prime DMA ring with silence while muted so ES8311 analog stage settles pop-free
     esp_codec_dev_set_out_mute(s_codec, true);
@@ -226,11 +303,18 @@ esp_err_t bsp_audio_init(uint8_t initial_vol_pct)
     bsp_audio_set_volume(initial_vol_pct);
     write_silence_frames_locked(AUDIO_CHUNK_FRAMES * 2);
 
-    s_tone_queue = xQueueCreate(4, sizeof(tone_req_t));
+    s_tone_queue = xQueueCreate(6, sizeof(tone_req_t));
+    esp_timer_create_args_t targs = {
+        .callback = audio_idle_timer_cb,
+        .name = "audio_idle",
+    };
+    if (esp_timer_create(&targs, &s_idle_timer) == ESP_OK) {
+        audio_schedule_standby();
+    }
     // Priority 8: above LVGL(2), CLI(3), Buttons(5), ELF apps(6); below BLE/timer
     xTaskCreate(audio_tone_task, "audio_tone", 2560, NULL, 8, NULL);
 
-    ESP_LOGI(TAG, "ES8311 ready via esp_codec_dev (vol=%u%%, dma=%dx%d=120ms)",
+    ESP_LOGI(TAG, "ES8311 ready via esp_codec_dev (vol=%u%%, dma=%dx%d=120ms, auto-standby=3s)",
              s_volume_pct, AUDIO_DMA_DESCS, AUDIO_CHUNK_FRAMES);
     return ESP_OK;
 }
@@ -239,7 +323,7 @@ void bsp_audio_set_volume(uint8_t pct)
 {
     if (pct > 100) pct = 100;
     s_volume_pct = pct;
-    if (!s_codec) return;
+    if (!s_codec || !s_audio_active) return;
     if (pct == 0) {
         esp_codec_dev_set_out_mute(s_codec, true);
     } else {
@@ -295,6 +379,11 @@ int bsp_audio_write_pcm_mono(const int16_t *samples, size_t count)
     if (s_tone_queue) xQueueReset(s_tone_queue); // Prevent queued UI clicks colliding with stream
     if (xSemaphoreTake(s_codec_lock, pdMS_TO_TICKS(400)) != pdTRUE) return -1;
 
+    if (!audio_ensure_active_locked()) {
+        xSemaphoreGive(s_codec_lock);
+        return -1;
+    }
+
     size_t sent = 0;
     while (sent < count) {
         size_t chunk = count - sent;
@@ -308,31 +397,100 @@ int bsp_audio_write_pcm_mono(const int16_t *samples, size_t count)
         sent += chunk;
     }
 
+    audio_schedule_standby();
     xSemaphoreGive(s_codec_lock);
     return (int)sent;
 }
 
 void bsp_audio_flush_silence(void)
 {
-    if (!s_codec || !s_codec_lock) return;
+    if (!s_codec || !s_codec_lock || !s_audio_active) return;
     if (xSemaphoreTake(s_codec_lock, pdMS_TO_TICKS(400)) != pdTRUE) return;
-    write_silence_frames_locked(AUDIO_CHUNK_FRAMES * 4);
+    if (s_audio_active) {
+        write_silence_frames_locked(AUDIO_CHUNK_FRAMES * 4);
+        audio_schedule_standby();
+    }
     xSemaphoreGive(s_codec_lock);
+}
+
+void bsp_audio_enter_standby_now(void)
+{
+    if (!s_codec || !s_codec_lock) return;
+    if (s_idle_timer) esp_timer_stop(s_idle_timer);
+    if (xSemaphoreTake(s_codec_lock, pdMS_TO_TICKS(300)) == pdTRUE) {
+        audio_enter_standby_locked();
+        xSemaphoreGive(s_codec_lock);
+    }
+}
+
+static bool es8311_force_sleep_verified(void)
+{
+    if (!s_codec) return false;
+    static const struct { uint8_t reg; uint8_t val; } k_sleep_seq[] = {
+        { 0x32, 0x00 }, // DAC volume 0
+        { 0x17, 0x00 }, // ADC volume 0
+        { 0x0E, 0xFF }, // Power down PGA / ADC / modulators
+        { 0x12, 0x02 }, // Power down DAC
+        { 0x14, 0x00 }, // PGA gain 0
+        { 0x0D, 0xFC }, // Power down analog / VMID / VREF
+        { 0x00, 0x1F }, // CSM off, reset digital
+        { 0x01, 0x00 }, // Disable all internal clocks
+    };
+    static const struct { uint8_t reg; uint8_t expect; } k_verify[] = {
+        { 0x0D, 0xFC },
+        { 0x0E, 0xFF },
+        { 0x12, 0x02 },
+        { 0x01, 0x00 },
+    };
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        for (size_t i = 0; i < sizeof(k_sleep_seq) / sizeof(k_sleep_seq[0]); i++) {
+            esp_codec_dev_write_reg(s_codec, k_sleep_seq[i].reg, k_sleep_seq[i].val);
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+        bool ok = true;
+        for (size_t i = 0; i < sizeof(k_verify) / sizeof(k_verify[0]); i++) {
+            int val = -1;
+            int rc = esp_codec_dev_read_reg(s_codec, k_verify[i].reg, &val);
+            if (rc != ESP_CODEC_DEV_OK || (val & 0xFF) != k_verify[i].expect) {
+                ESP_LOGW(TAG, "ES8311 sleep verify reg=0x%02X expect=0x%02X actual=0x%02X rc=%d",
+                         k_verify[i].reg, k_verify[i].expect, val & 0xFF, rc);
+                ok = false;
+            }
+        }
+        if (ok) {
+            ESP_LOGI(TAG, "ES8311 forced sleep register-verified");
+            return true;
+        }
+    }
+    return false;
 }
 
 void bsp_audio_sleep(void)
 {
+    if (s_idle_timer) {
+        esp_timer_stop(s_idle_timer);
+        esp_timer_delete(s_idle_timer);
+        s_idle_timer = NULL;
+    }
+    if (s_codec_lock) {
+        xSemaphoreTake(s_codec_lock, pdMS_TO_TICKS(300));
+    }
     if (s_codec) {
-        esp_codec_dev_set_out_mute(s_codec, true);
-        esp_codec_dev_close(s_codec);
+        if (s_audio_active) {
+            esp_codec_dev_set_out_mute(s_codec, true);
+            esp_codec_dev_close(s_codec);
+            s_audio_active = false;
+        }
+        es8311_force_sleep_verified();
     }
     if (s_tx_chan) {
-        i2s_channel_disable(s_tx_chan);
+        (void)i2s_channel_disable(s_tx_chan);
         i2s_del_channel(s_tx_chan);
         s_tx_chan = NULL;
     }
     if (s_rx_chan) {
-        i2s_channel_disable(s_rx_chan);
+        (void)i2s_channel_disable(s_rx_chan);
         i2s_del_channel(s_rx_chan);
         s_rx_chan = NULL;
     }

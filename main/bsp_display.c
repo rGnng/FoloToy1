@@ -10,6 +10,7 @@
 #include "esp_lcd_panel_vendor.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lvgl_port.h"
+#include "esp_pm.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 
@@ -49,18 +50,48 @@ static esp_lcd_panel_handle_t s_panel = NULL;
 static lv_display_t *s_lv_disp = NULL;
 static uint8_t s_brightness_pct = 75;
 static bool s_screen_off = false;
+#if CONFIG_PM_ENABLE
+static esp_pm_lock_handle_t s_disp_pm_lock = NULL;
+static bool s_disp_pm_held = false;
+#endif
+
+static void disp_pm_hold(bool hold)
+{
+#if CONFIG_PM_ENABLE
+    if (!s_disp_pm_lock) return;
+    if (hold && !s_disp_pm_held) {
+        esp_pm_lock_acquire(s_disp_pm_lock);
+        s_disp_pm_held = true;
+    } else if (!hold && s_disp_pm_held) {
+        esp_pm_lock_release(s_disp_pm_lock);
+        s_disp_pm_held = false;
+    }
+#else
+    (void)hold;
+#endif
+}
 
 esp_err_t bsp_display_init(uint8_t initial_brightness_pct)
 {
     if (s_lv_disp) return ESP_OK;
 
-    // Backlight LEDC PWM (10-bit @ 5kHz), start dark until LVGL draws first frame
+    // Release deep-sleep hold on backlight pin before reconfiguring LEDC
+    gpio_hold_dis(FOLO_LCD_PIN_BL);
+
+#if CONFIG_PM_ENABLE
+    if (!s_disp_pm_lock) {
+        esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "disp_bl", &s_disp_pm_lock);
+    }
+    disp_pm_hold(true);
+#endif
+
+    // Backlight LEDC PWM (10-bit @ 5kHz, XTAL clock so DFS never changes PWM freq)
     ledc_timer_config_t bl_timer = {
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .duty_resolution = LEDC_TIMER_10_BIT,
         .timer_num = LEDC_TIMER_0,
         .freq_hz = 5000,
-        .clk_cfg = LEDC_AUTO_CLK,
+        .clk_cfg = LEDC_USE_XTAL_CLK,
     };
     ESP_ERROR_CHECK(ledc_timer_config(&bl_timer));
 
@@ -199,18 +230,24 @@ void bsp_display_set_screen_off(bool off)
     s_screen_off = off;
     if (off) {
         apply_backlight_hw(0);
-        if (s_panel && lvgl_port_lock(150)) {
+        if (s_panel && s_io && lvgl_port_lock(150)) {
             esp_lcd_panel_disp_on_off(s_panel, false);
+            esp_lcd_panel_io_tx_param(s_io, 0x10, NULL, 0); // ST7789 SLPIN (<0.1mA)
+            vTaskDelay(pdMS_TO_TICKS(5));
             lvgl_port_unlock();
         }
-        ESP_LOGI(TAG, "Screen blanked (active timer idle mode)");
+        disp_pm_hold(false); // Allow automatic light sleep while screen is blanked
+        ESP_LOGI(TAG, "Screen blanked + SLPIN (active timer idle mode)");
     } else {
-        if (s_panel && lvgl_port_lock(150)) {
+        disp_pm_hold(true);
+        if (s_panel && s_io && lvgl_port_lock(150)) {
+            esp_lcd_panel_io_tx_param(s_io, 0x11, NULL, 0); // ST7789 SLPOUT
+            vTaskDelay(pdMS_TO_TICKS(120));
             esp_lcd_panel_disp_on_off(s_panel, true);
             lvgl_port_unlock();
         }
         apply_backlight_hw(s_brightness_pct);
-        ESP_LOGI(TAG, "Screen woken (BL=%u%%)", s_brightness_pct);
+        ESP_LOGI(TAG, "Screen woken + SLPOUT (BL=%u%%)", s_brightness_pct);
     }
 }
 
@@ -313,6 +350,10 @@ void bsp_display_sleep(void)
         esp_lcd_panel_io_tx_param(s_io, 0x10, NULL, 0); // ST7789 SLPIN
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+    ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
     gpio_set_direction(FOLO_LCD_PIN_BL, GPIO_MODE_OUTPUT);
     gpio_set_level(FOLO_LCD_PIN_BL, 0);
+    gpio_hold_en(FOLO_LCD_PIN_BL);
+    gpio_deep_sleep_hold_en();
+    disp_pm_hold(false);
 }

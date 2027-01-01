@@ -10,3 +10,4 @@ void bsp_i2c_deinit_for_sleep(void);
 
 esp_err_t bsp_battery_init(void);
 void bsp_battery_read(folo_battery_t *out);
+void bsp_battery_sleep(void);

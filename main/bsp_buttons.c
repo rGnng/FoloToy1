@@ -15,7 +15,9 @@ static adc_oneshot_unit_handle_t s_adc = NULL;
 static adc_cali_handle_t s_cali = NULL;
 static QueueHandle_t s_queue = NULL;
 static TaskHandle_t s_task = NULL;
+static TaskHandle_t s_notify_task = NULL;
 static volatile bool s_stop_task = false;
+static volatile bool s_standby_mode = false;
 static volatile int s_last_mv = 3000;
 
 static folo_btn_id_t mv_to_btn(int mv)
@@ -45,6 +47,7 @@ static void emit_evt(folo_btn_id_t id, folo_btn_evt_type_t type, int mv)
     if (!s_queue) return;
     folo_btn_evt_t evt = { .id = id, .type = type, .voltage_mv = mv };
     xQueueSend(s_queue, &evt, 0);
+    if (s_notify_task) xTaskNotifyGive(s_notify_task);
 }
 
 static void button_task(void *arg)
@@ -100,11 +103,22 @@ static void button_task(void *arg)
             }
         }
 
-        vTaskDelay(pdMS_TO_TICKS(15));
+        uint32_t poll_ms = (s_standby_mode && cur == FOLO_BTN_NONE && stable_btn == FOLO_BTN_NONE) ? 80 : 15;
+        vTaskDelay(pdMS_TO_TICKS(poll_ms));
     }
 
     s_task = NULL;
     vTaskDelete(NULL);
+}
+
+void bsp_buttons_set_notify_task(TaskHandle_t task)
+{
+    s_notify_task = task;
+}
+
+void bsp_buttons_set_standby_mode(bool standby)
+{
+    s_standby_mode = standby;
 }
 
 esp_err_t bsp_buttons_init(QueueHandle_t evt_queue)
@@ -166,6 +180,8 @@ bool bsp_buttons_prepare_deep_sleep(void)
         .intr_type = GPIO_INTR_DISABLE,
     };
     if (gpio_config(&io_cfg) != ESP_OK) return false;
+    gpio_sleep_set_direction(FOLO_BTN_ADC_GPIO, GPIO_MODE_INPUT);
+    gpio_sleep_set_pull_mode(FOLO_BTN_ADC_GPIO, GPIO_PULLUP_ONLY);
 
     // Wait up to 1.5s for user to release button so we don't immediately re-wake
     for (int i = 0; i < 75; i++) {

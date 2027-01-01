@@ -14,4 +14,5 @@ void bsp_audio_play_startup_chime(void);
 void bsp_audio_click(void);
 int bsp_audio_write_pcm_mono(const int16_t *samples, size_t count);
 void bsp_audio_flush_silence(void);
+void bsp_audio_enter_standby_now(void);
 void bsp_audio_sleep(void);

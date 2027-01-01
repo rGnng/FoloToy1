@@ -628,7 +628,7 @@ void ui_host_init(void)
     s_sb_track = lv_obj_create(scr);
     lv_obj_set_pos(s_sb_track, 236, 54);
     lv_obj_set_size(s_sb_track, 4, 236);
-    lv_obj_set_style_bg_color(s_sb_track, lv_color_hex(0x1E2636), 0);
+    lv_obj_set_style_bg_color(s_sb_track, lv_color_hex(0x222222), 0);
     lv_obj_set_style_bg_opa(s_sb_track, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_sb_track, 0, 0);
     lv_obj_set_style_radius(s_sb_track, 0, 0);
@@ -639,7 +639,7 @@ void ui_host_init(void)
     s_sb_thumb = lv_obj_create(s_sb_track);
     lv_obj_set_pos(s_sb_thumb, 0, 0);
     lv_obj_set_size(s_sb_thumb, 4, 118);
-    lv_obj_set_style_bg_color(s_sb_thumb, lv_color_hex(HEX_ACCENT), 0);
+    lv_obj_set_style_bg_color(s_sb_thumb, lv_color_hex(0x909090), 0);
     lv_obj_set_style_bg_opa(s_sb_thumb, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_sb_thumb, 0, 0);
     lv_obj_set_style_radius(s_sb_thumb, 0, 0);

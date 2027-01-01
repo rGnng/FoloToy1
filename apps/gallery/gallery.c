@@ -1422,8 +1422,8 @@ static void ui_init_shell(gallery_t *app)
     app->body = h->ui_box(NULL, SAFE_X, BODY_Y, SAFE_W, BODY_H, HEX_BG, HEX_BG, 0, 0);
 
     // Flush-right page scrollbar (x=236..239, 0px gap)
-    app->sb_track = h->ui_box(NULL, 236, 54, 4, 236, 0x1E2636, 0x1E2636, 0, 0);
-    app->sb_thumb = h->ui_box(app->sb_track, 0, 0, 4, 118, HEX_ACCENT, HEX_ACCENT, 0, 0);
+    app->sb_track = h->ui_box(NULL, 236, 54, 4, 236, 0x222222, 0x222222, 0, 0);
+    app->sb_thumb = h->ui_box(app->sb_track, 0, 0, 4, 118, 0x909090, 0x909090, 0, 0);
     h->ui_obj_set_hidden(app->sb_track, true);
 
     app->built_top = -1;

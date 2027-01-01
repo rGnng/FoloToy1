@@ -9,6 +9,7 @@
 #include "freertos/queue.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_sleep.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -31,10 +32,16 @@
 
 static const char *TAG = "folo_host";
 
+// Two-stage sleep: Stage 1 keeps BLE alive in Light Sleep for 12 hours (remote wakeable),
+// then automatically transitions to Stage 2 Deep Sleep (<0.2mA, side-button wake).
+#define FOLO_STANDBY_STAGE1_US (12LL * 3600LL * 1000000LL)
+
+static QueueHandle_t s_btn_q = NULL;
 static QueueHandle_t s_rem_q = NULL;
 static TaskHandle_t s_main_task = NULL;
 static uint8_t s_pre_mute_vol = 65;
 static char s_cli_launch_path[64] = {0};
+static volatile bool s_cli_sleep_req = false;
 
 static void on_http_launch(const char *elf_path)
 {
@@ -45,10 +52,12 @@ static void on_http_launch(const char *elf_path)
 
 static void enter_deep_sleep_now(void)
 {
-    ESP_LOGI(TAG, "Entering deep sleep (short press side button to wake)...");
+    ESP_LOGI(TAG, "Stage 2: Entering deep sleep (short press side button to wake)...");
     svc_tts_stop();
-    bsp_audio_play_tone(520, 60);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    if (!bsp_display_is_screen_off()) {
+        bsp_audio_play_tone(520, 60);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
 
     if (!bsp_buttons_prepare_deep_sleep()) {
         ESP_LOGW(TAG, "Deep sleep aborted (button still held)");
@@ -59,11 +68,83 @@ static void enter_deep_sleep_now(void)
 
     bsp_display_sleep();
     bsp_audio_sleep();
+    bsp_battery_sleep();
     svc_ble_hid_stop_for_sleep();
     svc_wifi_stop_for_sleep();
     bsp_i2c_deinit_for_sleep();
 
     esp_deep_sleep_start();
+}
+
+static void enter_sleep_two_stage(void)
+{
+    folo_ble_status_t ble = {0};
+    svc_ble_hid_get_status(&ble);
+    if (!ble.enabled) {
+        // BLE is disabled -> no remote can wake the device, go straight to deep sleep
+        enter_deep_sleep_now();
+        return;
+    }
+
+    ESP_LOGI(TAG, "Stage 1: BLE-keepalive Light Sleep standby (12h -> deep sleep)");
+    svc_tts_stop();
+    bsp_audio_play_tone(520, 50);
+    vTaskDelay(pdMS_TO_TICKS(90));
+    bsp_audio_enter_standby_now();
+
+    bool wifi_was_on = svc_wifi_suspend_for_app();
+    bsp_display_set_screen_off(true);
+    bsp_buttons_set_standby_mode(true);
+
+    // Drain any residual events from the sleep trigger
+    folo_btn_evt_t bevt;
+    folo_remote_action_t ract;
+    if (s_btn_q) while (xQueueReceive(s_btn_q, &bevt, 0) == pdTRUE) {}
+    if (s_rem_q) while (xQueueReceive(s_rem_q, &ract, 0) == pdTRUE) {}
+    ulTaskNotifyTake(pdTRUE, 0);
+
+    bool prev_ble_conn = svc_ble_hid_is_connected();
+    int64_t start_us = esp_timer_get_time();
+
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+
+        bool wake = false;
+        if (s_btn_q && xQueueReceive(s_btn_q, &bevt, 0) == pdTRUE) {
+            wake = true;
+            while (xQueueReceive(s_btn_q, &bevt, 0) == pdTRUE) {}
+        }
+        if (s_rem_q && xQueueReceive(s_rem_q, &ract, 0) == pdTRUE) {
+            wake = true;
+            while (xQueueReceive(s_rem_q, &ract, 0) == pdTRUE) {}
+        }
+        bool now_ble_conn = svc_ble_hid_is_connected();
+        if (!prev_ble_conn && now_ble_conn) {
+            // Remote woke from its own sleep and reconnected -> wake immediately (never swallow 1st key)
+            wake = true;
+        }
+        prev_ble_conn = now_ble_conn;
+
+        if (wake) {
+            ESP_LOGI(TAG, "Waking from Stage 1 BLE standby");
+            bsp_buttons_set_standby_mode(false);
+            bsp_display_set_screen_off(false);
+            if (wifi_was_on) svc_wifi_resume_from_app();
+            ui_host_clear_sleep_request();
+            s_cli_sleep_req = false;
+            ui_host_request_redraw();
+            svc_sleep_timer_kick();
+            bsp_audio_play_tone(880, 35);
+            return;
+        }
+
+        if ((esp_timer_get_time() - start_us) >= FOLO_STANDBY_STAGE1_US) {
+            ESP_LOGI(TAG, "Stage 1 standby (12h) elapsed -> transitioning to Stage 2 deep sleep");
+            bsp_buttons_set_standby_mode(false);
+            enter_deep_sleep_now();
+            return;
+        }
+    }
 }
 
 static void on_service_state_change(void)
@@ -142,7 +223,7 @@ static void apply_remote_action(folo_remote_action_t act)
         break;
     }
     case FOLO_REM_ACT_SLEEP:
-        enter_deep_sleep_now();
+        enter_sleep_two_stage();
         break;
     default:
         ui_host_handle_remote(act);
@@ -486,6 +567,11 @@ static void handle_cli_line(char *line)
         bsp_audio_play_tone(880, 120);
         printf("OK beep\n");
     } else if (strcmp(line, "sleep") == 0) {
+        s_cli_sleep_req = true;
+        if (s_main_task) xTaskNotifyGive(s_main_task);
+        printf("OK sleep (two-stage)\n");
+    } else if (strcmp(line, "deepsleep") == 0) {
+        printf("OK deep sleep now\n");
         enter_deep_sleep_now();
     } else if (strncmp(line, "sleeptimer ", 11) == 0) {
         int m = (strcmp(line + 11, "off") == 0) ? 0 : atoi(line + 11);
@@ -568,7 +654,7 @@ static void cli_task(void *arg)
     uint8_t ch = 0;
 
     while (1) {
-        int n = usb_serial_jtag_read_bytes(&ch, 1, pdMS_TO_TICKS(100));
+        int n = usb_serial_jtag_read_bytes(&ch, 1, portMAX_DELAY);
         if (n == 1) {
             if (ch == '\r' || ch == '\n') {
                 line[pos] = '\0';
@@ -595,6 +681,15 @@ static void log_heap(const char *stage)
 void app_main(void)
 {
     ESP_LOGI(TAG, "=== FoloPlay Host OS v1 (LVGL 9) booting (wake_cause=%d) ===", (int)esp_sleep_get_wakeup_cause());
+#if CONFIG_PM_ENABLE
+    esp_pm_config_t pm_cfg = {
+        .max_freq_mhz = 160,
+        .min_freq_mhz = 40,
+        .light_sleep_enable = true,
+    };
+    esp_err_t pm_err = esp_pm_configure(&pm_cfg);
+    ESP_LOGI(TAG, "PM configured (160<->40MHz DFS + Auto Light Sleep): %s", esp_err_to_name(pm_err));
+#endif
     log_heap("00-boot");
 
     ESP_ERROR_CHECK(svc_settings_init());
@@ -613,10 +708,11 @@ void app_main(void)
     log_heap("30-audio+tts");
 
     s_main_task = xTaskGetCurrentTaskHandle();
-    QueueHandle_t btn_q = xQueueCreate(8, sizeof(folo_btn_evt_t));
+    s_btn_q = xQueueCreate(8, sizeof(folo_btn_evt_t));
     s_rem_q = xQueueCreate(8, sizeof(folo_remote_action_t));
-    ESP_ERROR_CHECK(bsp_buttons_init(btn_q));
-    svc_app_runtime_init(btn_q, s_rem_q, apply_remote_action, enter_deep_sleep_now);
+    ESP_ERROR_CHECK(bsp_buttons_init(s_btn_q));
+    bsp_buttons_set_notify_task(s_main_task);
+    svc_app_runtime_init(s_btn_q, s_rem_q, apply_remote_action, enter_sleep_two_stage);
 
     ui_host_init();
     svc_http_set_launch_cb(on_http_launch);
@@ -644,7 +740,7 @@ void app_main(void)
         // Zero-latency wake on BLE remote/state notify, or 15ms poll for local ADC buttons
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(15));
 
-        while (xQueueReceive(btn_q, &evt, 0) == pdTRUE) {
+        while (xQueueReceive(s_btn_q, &evt, 0) == pdTRUE) {
             svc_sleep_timer_kick();
             ui_host_handle_button(&evt);
         }
@@ -668,8 +764,9 @@ void app_main(void)
             svc_app_launch(path);
         }
 
-        if (ui_host_sleep_requested() || svc_sleep_timer_expired()) {
-            enter_deep_sleep_now();
+        if (s_cli_sleep_req || ui_host_sleep_requested() || svc_sleep_timer_expired()) {
+            s_cli_sleep_req = false;
+            enter_sleep_two_stage();
         }
 
         int64_t now = esp_timer_get_time();

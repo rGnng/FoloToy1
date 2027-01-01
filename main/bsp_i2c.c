@@ -4,6 +4,13 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#define CW2017_REG_MODE_CONFIG  0x08
+#define CW2017_MODE_NORMAL      0x00
+#define CW2017_MODE_RESTART     0x30
+#define CW2017_MODE_SLEEP       0xF0
+#define CW2017_MODE_SLEEP_MASK  0xC0
 
 static const char *TAG = "bsp_i2c";
 
@@ -38,6 +45,25 @@ i2c_master_bus_handle_t bsp_i2c_get_bus(void)
     return s_i2c_bus;
 }
 
+static esp_err_t cw2017_read_reg(uint8_t reg, uint8_t *val)
+{
+    if (!s_cw2017_dev || !s_i2c_mutex || !val) return ESP_ERR_INVALID_STATE;
+    if (xSemaphoreTake(s_i2c_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    esp_err_t err = i2c_master_transmit_receive(s_cw2017_dev, &reg, 1, val, 1, 100);
+    xSemaphoreGive(s_i2c_mutex);
+    return err;
+}
+
+static esp_err_t cw2017_write_reg(uint8_t reg, uint8_t val)
+{
+    if (!s_cw2017_dev || !s_i2c_mutex) return ESP_ERR_INVALID_STATE;
+    if (xSemaphoreTake(s_i2c_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    uint8_t buf[2] = { reg, val };
+    esp_err_t err = i2c_master_transmit(s_cw2017_dev, buf, sizeof(buf), 100);
+    xSemaphoreGive(s_i2c_mutex);
+    return err;
+}
+
 esp_err_t bsp_battery_init(void)
 {
     if (!s_i2c_bus) return ESP_ERR_INVALID_STATE;
@@ -52,6 +78,16 @@ esp_err_t bsp_battery_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "CW2017 add device failed: %s", esp_err_to_name(err));
         return err;
+    }
+
+    // Wake CW2017 if it was put into sleep mode before deep sleep (datasheet: 0x30 -> 0x00)
+    uint8_t mode = 0;
+    if (cw2017_read_reg(CW2017_REG_MODE_CONFIG, &mode) == ESP_OK && (mode & CW2017_MODE_SLEEP_MASK) != 0) {
+        cw2017_write_reg(CW2017_REG_MODE_CONFIG, CW2017_MODE_RESTART);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        cw2017_write_reg(CW2017_REG_MODE_CONFIG, CW2017_MODE_NORMAL);
+        vTaskDelay(pdMS_TO_TICKS(30));
+        ESP_LOGI(TAG, "CW2017 woken from sleep (prev mode=0x%02X)", mode);
     }
 
     folo_battery_t bat = {0};
@@ -82,6 +118,23 @@ void bsp_battery_read(folo_battery_t *out)
         out->soc_pct = (uint8_t)soc;
         out->temp_c = -40.0f + regs[6] / 2.0f;
         out->valid = true;
+    }
+}
+
+void bsp_battery_sleep(void)
+{
+    if (!s_cw2017_dev || !s_i2c_mutex) return;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        esp_err_t werr = cw2017_write_reg(CW2017_REG_MODE_CONFIG, CW2017_MODE_SLEEP);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        uint8_t rd = 0;
+        esp_err_t rerr = cw2017_read_reg(CW2017_REG_MODE_CONFIG, &rd);
+        if (werr == ESP_OK && rerr == ESP_OK && (rd & CW2017_MODE_SLEEP_MASK) == CW2017_MODE_SLEEP_MASK) {
+            ESP_LOGI(TAG, "CW2017 sleep verified (mode=0x%02X)", rd);
+            return;
+        }
+        ESP_LOGW(TAG, "CW2017 sleep verify failed attempt=%d wr=%d rd=%d val=0x%02X",
+                 attempt + 1, (int)werr, (int)rerr, rd);
     }
 }
 
