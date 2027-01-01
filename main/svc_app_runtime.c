@@ -208,6 +208,7 @@ static void rt_ui_clear(uint32_t bg_hex)
     lv_obj_clean(s_app_scr);
     lv_obj_set_style_bg_color(s_app_scr, lv_color_hex(bg_hex), 0);
     lv_obj_set_style_bg_opa(s_app_scr, LV_OPA_COVER, 0);
+    bsp_display_mark_lvgl_dirty();
 }
 
 static folo_ui_obj_t rt_ui_box(folo_ui_obj_t parent, int x, int y, int w, int h,

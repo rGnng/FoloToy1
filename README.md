@@ -3,6 +3,7 @@
 Custom ESP-IDF (v5.5) Host OS, dynamic RISC-V ELF app loader, and standalone ELF apps for **FoloToy** (TRAE AI Passport badge hardware, `v1.0.0`).
 
 > Looking for the original factory firmware backup and reverse-engineering notes? See [`factory_firmware/README.md`](./factory_firmware/README.md).
+> Looking for the 3D-printable Belt / Backpack / MOLLE holster (`STL` / `STEP` + parametric CAD)? See [`holster/README.md`](./holster/README.md).
 
 ## Features
 
@@ -45,7 +46,7 @@ Custom ESP-IDF (v5.5) Host OS, dynamic RISC-V ELF app loader, and standalone ELF
 ### Onboard Peripherals (Hardware Verified)
 | Peripheral | Part / Controller | Bus / Interface | Verified Details |
 | :--- | :--- | :--- | :--- |
-| **Display** | Sitronix `ST7789` | `SPI2` (write-only, up to 80 MHz; 40 MHz in Host OS) | `240 × 320`, RGB565, color inversion ON, no hardware RST pin |
+| **Display** | Sitronix `ST7789` | `SPI2` (write-only, 80 MHz) | `240 × 320`, RGB565, color inversion ON, no hardware RST pin |
 | **Backlight** | LEDC PWM | `GPIO21` | Active-high PWM (`5 kHz`, 10-bit, `XTAL` clock source) |
 | **Audio Codec** | Everest `ES8311` | `I2C0` (`0x18`) + `I2S0` (full-duplex) | Chip ID `0x8311` (`VER=0x01`), I2S slave mode, speaker + onboard analog mic, no dedicated PA enable GPIO |
 | **Fuel Gauge** | CellWise `CW2017` | `I2C0` (`0x63`) | Chip version `0x0F`, reports cell voltage, SOC, and temperature |

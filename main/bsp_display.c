@@ -17,11 +17,12 @@
 
 static const char *TAG = "bsp_disp";
 
-#define LCD_SPI_HZ          (40 * 1000 * 1000)
+#define LCD_SPI_HZ          (80 * 1000 * 1000)
 #define LVGL_BUF_LINES      12
-#define BLIT_BUF_PIXELS     (FOLO_LCD_H_RES * 12)
+#define BLIT_BUF_PIXELS     (FOLO_LCD_H_RES * 16)
 
 static DMA_ATTR uint16_t s_blit_buf[BLIT_BUF_PIXELS];
+static volatile bool s_lvgl_dirty = true;
 
 typedef struct {
     uint8_t cmd;
@@ -337,6 +338,20 @@ static inline uint16_t swap16(uint16_t v)
     return (uint16_t)((v >> 8) | (v << 8));
 }
 
+void bsp_display_mark_lvgl_dirty(void)
+{
+    s_lvgl_dirty = true;
+}
+
+static inline void flush_lvgl_if_dirty_locked(void)
+{
+    if (s_lvgl_dirty && s_lv_disp && s_io) {
+        s_lvgl_dirty = false;
+        lv_refr_now(s_lv_disp);
+        esp_lcd_panel_io_tx_param(s_io, 0x00, NULL, 0);
+    }
+}
+
 void bsp_display_fill_rect(int x, int y, int w, int h, uint16_t rgb565_le)
 {
     if (!s_panel || !s_io || w <= 0 || h <= 0) return;
@@ -357,12 +372,7 @@ void bsp_display_fill_rect(int x, int y, int w, int h, uint16_t rgb565_le)
     if (max_lines > ch) max_lines = ch;
 
     if (!lvgl_port_lock(200)) return;
-    // Synchronously flush any pending LVGL invalidations (e.g. ui_clear) BEFORE
-    // direct SPI drawing so LVGL never wakes up later and paints over our canvas.
-    if (s_lv_disp) {
-        lv_refr_now(s_lv_disp);
-        esp_lcd_panel_io_tx_param(s_io, 0x00, NULL, 0);
-    }
+    flush_lvgl_if_dirty_locked();
     int fill_px = cw * max_lines;
     for (int i = 0; i < fill_px; i++) s_blit_buf[i] = be;
 
@@ -396,10 +406,7 @@ void bsp_display_blit_rgb565(int x, int y, int w, int h, const uint16_t *rgb565_
     if (max_lines < 1) max_lines = 1;
 
     if (!lvgl_port_lock(200)) return;
-    if (s_lv_disp) {
-        lv_refr_now(s_lv_disp);
-        esp_lcd_panel_io_tx_param(s_io, 0x00, NULL, 0);
-    }
+    flush_lvgl_if_dirty_locked();
     for (int row = 0; row < ch; row += max_lines) {
         int lines = ch - row;
         if (lines > max_lines) lines = max_lines;

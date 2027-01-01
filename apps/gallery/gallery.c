@@ -991,8 +991,8 @@ static view_nav_t run_gif_viewer(const folo_host_api_t *h, const char *path)
 // ============================================================================
 // Streaming MJPEG Player (ESP32-C3 ROM TJpgDec, 15-30 FPS, ~28 KB RAM)
 // ============================================================================
-#define MJPEG_IO_BUF    4096
-#define MJPEG_MAX_FRAME 24576
+#define MJPEG_IO_BUF    2048
+#define MJPEG_MAX_FRAME 16384
 
 typedef struct {
     const folo_host_api_t *h;
@@ -1111,7 +1111,8 @@ typedef struct {
     int sw;
     int sh;
     uint16_t *fb;      // Full-frame RGB565 buffer (zero jello, 1 blit/frame)
-    uint16_t *band;    // Fallback 16-row full-width MCU band buffer
+    uint16_t *band;    // Fallback multi-row horizontal band buffer
+    int band_cap;      // Band height in rows (16..64)
     int band_y;
     int band_h;
 } mjpg_dec_ctx_t;
@@ -1156,17 +1157,20 @@ static UINT mjpg_out_cb(JDEC *jd, void *bitmap, JRECT *rect)
     }
 
     if (ctx->band) {
-        // Fallback 16-row horizontal band: 1 SPI blit per MCU row instead of per-MCU
+        // Multi-row horizontal band (up to band_cap rows) to minimize SPI calls & tearing
         int sw = ctx->sw;
-        if (ctx->band_h > 0 && ry != ctx->band_y) {
+        if (ctx->band_h > 0 && (ry < ctx->band_y || ry + bh > ctx->band_y + ctx->band_cap)) {
             ctx->h->lcd_blit_rgb565(ctx->off_x, ctx->off_y + ctx->band_y, sw, ctx->band_h, ctx->band);
             ctx->band_h = 0;
         }
-        ctx->band_y = ry;
-        if (bh > ctx->band_h) ctx->band_h = (bh > 16) ? 16 : bh;
-        int max_ly = (bh > 16) ? 16 : bh;
+        if (ctx->band_h == 0) {
+            ctx->band_y = ry;
+        }
+        int row_off = ry - ctx->band_y;
+        int max_ly = (row_off + bh > ctx->band_cap) ? (ctx->band_cap - row_off) : bh;
+        if (row_off + max_ly > ctx->band_h) ctx->band_h = row_off + max_ly;
         for (int ly = 0; ly < max_ly; ly++) {
-            uint16_t *dst = ctx->band + (size_t)ly * (size_t)sw + rx;
+            uint16_t *dst = ctx->band + (size_t)(row_off + ly) * (size_t)sw + rx;
             int cw = (rx + bw > sw) ? (sw - rx) : bw;
             for (int lx = 0; lx < cw; lx++) {
                 dst[lx] = rgb888_to_565(src[0], src[1], src[2]);
@@ -1174,7 +1178,7 @@ static UINT mjpg_out_cb(JDEC *jd, void *bitmap, JRECT *rect)
             }
             if (cw < bw) src += (size_t)(bw - cw) * 3;
         }
-        if ((int)rect->right + 1 >= sw) {
+        if ((int)rect->right + 1 >= sw && ctx->band_h >= ctx->band_cap) {
             ctx->h->lcd_blit_rgb565(ctx->off_x, ctx->off_y + ctx->band_y, sw, ctx->band_h, ctx->band);
             ctx->band_h = 0;
         }
@@ -1201,9 +1205,11 @@ static view_nav_t run_mjpeg_viewer(const folo_host_api_t *h, const char *path)
     mjpg_rd_t rd = { .h = h, .fp = fp, .io = io, .io_pos = 0, .io_len = 0, .eof = false };
     uint16_t *fb = NULL;
     uint16_t *band = NULL;
+    int band_cap = 16;
     int buf_w = 0, buf_h = 0;
     int frame_count = 0;
     uint32_t stat_t0 = h->millis();
+    uint32_t stat_dec_ms = 0, stat_blit_ms = 0;
     int stat_frames = 0;
     bool done = false;
     view_nav_t nav = VIEW_BACK;
@@ -1245,16 +1251,23 @@ static view_nav_t run_mjpeg_viewer(const folo_host_api_t *h, const char *path)
                 buf_w = sw;
                 buf_h = sh;
                 size_t fb_bytes = (size_t)sw * (size_t)sh * sizeof(uint16_t);
-                if (fb_bytes <= 96000U) {
+                if (fb_bytes <= 116000U) {
                     fb = (uint16_t *)malloc(fb_bytes);
                 }
                 if (!fb) {
-                    band = (uint16_t *)malloc((size_t)sw * 16U * sizeof(uint16_t));
+                    // Try largest possible band (64 -> 48 -> 32 -> 16 rows) to reduce tearing
+                    static const int k_bands[] = { 64, 48, 32, 16 };
+                    for (int bi = 0; bi < 4 && !band; bi++) {
+                        int rows = (k_bands[bi] > sh) ? sh : k_bands[bi];
+                        band = (uint16_t *)malloc((size_t)sw * (size_t)rows * sizeof(uint16_t));
+                        if (band) band_cap = rows;
+                    }
                 }
-                char msg[72];
-                snprintf(msg, sizeof(msg), "MJPEG %dx%d mode=%s (%u B)",
-                         sw, sh, fb ? "full-fb" : (band ? "band16" : "none"),
-                         (unsigned)(fb ? fb_bytes : (size_t)sw * 32U));
+                char msg[80];
+                snprintf(msg, sizeof(msg), "MJPEG %dx%d (src %ux%u s=%u) mode=%s (%u B)",
+                         sw, sh, (unsigned)jdec.width, (unsigned)jdec.height, (unsigned)scale,
+                         fb ? "full-fb" : (band ? "band" : "none"),
+                         (unsigned)(fb ? fb_bytes : (size_t)sw * (size_t)band_cap * 2U));
                 h->log_info(TAG, msg);
             }
 
@@ -1264,25 +1277,35 @@ static view_nav_t run_mjpeg_viewer(const folo_host_api_t *h, const char *path)
             ctx.off_y = (FOLO_DISP_H - sh) / 2;
             ctx.fb = fb;
             ctx.band = band;
+            ctx.band_cap = band_cap;
 
+            uint32_t td0 = h->millis();
             if ((fb || band) && jd_decomp(&jdec, mjpg_out_cb, scale) == JDR_OK) {
+                uint32_t td1 = h->millis();
                 if (fb) {
                     h->lcd_blit_rgb565(ctx.off_x, ctx.off_y, sw, sh, fb);
                 } else if (band && ctx.band_h > 0) {
                     h->lcd_blit_rgb565(ctx.off_x, ctx.off_y + ctx.band_y, sw, ctx.band_h, band);
                 }
+                uint32_t td2 = h->millis();
+                stat_dec_ms += (td1 - td0);
+                stat_blit_ms += (td2 - td1);
                 frame_count++;
                 stat_frames++;
-                uint32_t dt = h->millis() - stat_t0;
+                uint32_t dt = td2 - stat_t0;
                 if (stat_frames >= 30 && dt > 0) {
                     uint32_t fps10 = ((uint32_t)stat_frames * 10000U) / dt;
-                    char fps_msg[48];
-                    snprintf(fps_msg, sizeof(fps_msg), "MJPEG %u.%u fps (%u ms/f)",
+                    char fps_msg[72];
+                    snprintf(fps_msg, sizeof(fps_msg), "MJPEG %u.%u fps (%u ms/f: dec=%u blit=%u)",
                              (unsigned)(fps10 / 10U), (unsigned)(fps10 % 10U),
-                             (unsigned)(dt / (uint32_t)stat_frames));
+                             (unsigned)(dt / (uint32_t)stat_frames),
+                             (unsigned)(stat_dec_ms / (uint32_t)stat_frames),
+                             (unsigned)(stat_blit_ms / (uint32_t)stat_frames));
                     h->log_info(TAG, fps_msg);
                     stat_frames = 0;
-                    stat_t0 = h->millis();
+                    stat_dec_ms = 0;
+                    stat_blit_ms = 0;
+                    stat_t0 = td2;
                 }
             }
         }

@@ -7,3 +7,9 @@ sdkconfig.old
 __pycache__/
 *.pyc
 .DS_Store
+
+# Holster CAD venv & temporary verification outputs
+holster/.venv/
+holster/__pycache__/
+holster/output/folotoy_device_sim.stl
+holster/output/debug_*.png

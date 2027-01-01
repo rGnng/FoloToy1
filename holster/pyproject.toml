@@ -1,0 +1,12 @@
+[project]
+name = "folotoy-holster"
+version = "0.1.0"
+description = "Parametric zero-metal 3D-printable slide-in holster with integrated Belt / Backpack / MOLLE clip for FoloToy (PA12 Nylon / Tough Resin)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "build123d",
+    "trimesh",
+    "matplotlib",
+    "numpy",
+    "pillow",
+]

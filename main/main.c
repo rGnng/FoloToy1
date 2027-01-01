@@ -10,6 +10,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
 #include "esp_pm.h"
+#include "esp_private/esp_clk.h"
 #include "esp_sleep.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -241,7 +242,8 @@ static void print_status(void)
     svc_ble_hid_get_status(&bst);
 
     printf("\n--- FoloToy Host OS v1 ---\n");
-    printf("Heap free : %u B (min %u B, max_blk %u B)\n",
+    printf("CPU / Heap: %u MHz | free %u B (min %u B, max_blk %u B)\n",
+           (unsigned)(esp_clk_cpu_freq() / 1000000),
            (unsigned)esp_get_free_heap_size(),
            (unsigned)esp_get_minimum_free_heap_size(),
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
