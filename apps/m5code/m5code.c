@@ -305,12 +305,10 @@ static tr_cmd_t map_training_input(app_t *app, const folo_app_input_t *in)
     case FOLO_IN_RIGHT: return TR_NEXT;
     case FOLO_IN_UP:
         if (in->from_remote) return TR_SPEAK;
-        if (in->long_press)  return TR_SPEAK;
         if (in->repeat)      return TR_NONE;
         return TR_PREV;
     case FOLO_IN_DOWN:
         if (in->from_remote) return TR_SPEAK;
-        if (in->long_press)  return TR_SPEAK;
         if (in->repeat)      return TR_NONE;
         return TR_NEXT;
     case FOLO_IN_BACK:  return TR_EXIT;
@@ -814,6 +812,7 @@ static void run_training_session(app_t *app)
     bool speak_on_pause = false;
     bool exit_training = false;
     uint32_t last_prev_ms = 0;
+    uint32_t ok_pause_ms = 0; // Tracks physical OK click timestamp for double-click readout
 
     while (!exit_training && !app->exit_req) {
         if (paused || finished) {
@@ -871,6 +870,36 @@ static void run_training_session(app_t *app)
                 folo_app_input_t in;
                 if (!h->poll_input(&in, 25)) continue;
                 tr_cmd_t cmd = map_training_input(app, &in);
+
+                // Physical OK double-click -> manual readout (TR_SPEAK)
+                if (!in.from_remote && in.key == FOLO_IN_OK) {
+                    uint32_t now = h->millis();
+                    if (ok_pause_ms != 0 && (now - ok_pause_ms) <= 380U) {
+                        // 2nd click right after pausing CW -> speak current word!
+                        ok_pause_ms = 0;
+                        cmd = TR_SPEAK;
+                    } else {
+                        ok_pause_ms = 0;
+                        // Wait briefly (300 ms) to see if user double-clicks OK while already paused/finished
+                        uint32_t dl = now + 300U;
+                        while ((int32_t)(dl - h->millis()) > 0) {
+                            folo_app_input_t in2;
+                            int32_t rem = (int32_t)(dl - h->millis());
+                            if (rem <= 0) break;
+                            if (h->poll_input(&in2, (uint32_t)(rem > 25 ? 25 : rem))) {
+                                if (!in2.from_remote && in2.key == FOLO_IN_OK) {
+                                    cmd = TR_SPEAK;
+                                } else {
+                                    cmd = map_training_input(app, &in2);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                } else if (cmd != TR_NONE) {
+                    ok_pause_ms = 0;
+                }
+
                 if (cmd != TR_NONE && speaking_lesson) {
                     speaking_lesson = false;
                     h->tts_stop();
@@ -998,6 +1027,7 @@ static void run_training_session(app_t *app)
             if (cmd == TR_EXIT) {
                 exit_training = true;
             } else if (cmd == TR_TOGGLE_PAUSE) {
+                ok_pause_ms = h->millis();
                 paused = true;
             } else if (cmd == TR_SPEAK) {
                 if (app->cfg_worddisp == 0 && idx + 1 > revealed) revealed = idx + 1;
