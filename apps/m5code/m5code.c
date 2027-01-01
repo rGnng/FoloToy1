@@ -24,7 +24,7 @@ FOLO_APP_META_DEFINE("M5CODE", 0);
 #define ROW_H           38
 #define ROW_GAP         5
 
-// Palette matching FoloPlay Host OS + M5Code semantics
+// Palette matching FoloToy Host OS + M5Code semantics
 #define HEX_BG          0x000000
 #define HEX_CARD        0x141822
 #define HEX_CARD_SEL    0x1C2B3E

@@ -240,7 +240,7 @@ static void print_status(void)
     svc_wifi_get_status(&wst);
     svc_ble_hid_get_status(&bst);
 
-    printf("\n--- FoloPlay Host OS v1 ---\n");
+    printf("\n--- FoloToy Host OS v1 ---\n");
     printf("Heap free : %u B (min %u B, max_blk %u B)\n",
            (unsigned)esp_get_free_heap_size(),
            (unsigned)esp_get_minimum_free_heap_size(),
@@ -680,7 +680,7 @@ static void log_heap(const char *stage)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "=== FoloPlay Host OS v1 (LVGL 9) booting (wake_cause=%d) ===", (int)esp_sleep_get_wakeup_cause());
+    ESP_LOGI(TAG, "=== FoloToy Host OS v1 (LVGL 9) booting (wake_cause=%d) ===", (int)esp_sleep_get_wakeup_cause());
 #if CONFIG_PM_ENABLE
     esp_pm_config_t pm_cfg = {
         .max_freq_mhz = 160,

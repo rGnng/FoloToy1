@@ -25,7 +25,7 @@ static svc_http_launch_cb_t s_launch_cb = NULL;
 static const char k_index_html[] =
 "<!doctype html><html><head><meta charset=utf-8>"
 "<meta name=viewport content='width=device-width,initial-scale=1'>"
-"<title>FoloPlay</title><style>"
+"<title>FoloToy</title><style>"
 "body{font:14px/1.4 system-ui,sans-serif;max-width:520px;margin:16px auto;padding:0 12px;color:#111;background:#fafafa}"
 "h1{font-size:18px;margin:0 0 10px}h2{font-size:14px;margin:0 0 8px;border-bottom:1px solid #ddd;padding-bottom:3px}"
 ".box{background:#fff;border:1px solid #ddd;padding:10px;border-radius:4px;margin-bottom:12px}"
@@ -34,7 +34,7 @@ static const char k_index_html[] =
 "button,a.b{padding:4px 8px;border:1px solid #333;background:#222;color:#fff;border-radius:3px;cursor:pointer;font-size:12px;text-decoration:none}"
 "button.s,a.b{background:#fff;color:#222}"
 "</style></head><body>"
-"<h1>FoloPlay</h1>"
+"<h1>FoloToy</h1>"
 "<div class=box><h2>Upload</h2>"
 "<input id=f type=file multiple style='width:100%;margin-bottom:8px'>"
 "<button onclick=up()>Upload</button> <span id=st style='font-size:12px;color:#444'></span></div>"

@@ -1,6 +1,6 @@
-# FoloPlay Factory Firmware Analysis (`trae_card v1.2.2`)
+# FoloToy Factory Firmware Analysis (`trae_card v1.2.2`)
 
-This document provides a complete technical analysis of the full 8 MB SPI Flash dump [`foloplay_factory_8mb.bin`](./foloplay_factory_8mb.bin) extracted from a factory **FoloPlay** unit (ESP32-C3, Hardware `v1.0.0`), covering its partition layout, NVS contents, custom binary asset formats, software stack, built-in features, and serial AT command interface.
+This document provides a complete technical analysis of the full 8 MB SPI Flash dump [`folotoy_factory_8mb.bin`](./folotoy_factory_8mb.bin) extracted from a factory **FoloToy** unit (ESP32-C3, Hardware `v1.0.0`), covering its partition layout, NVS contents, custom binary asset formats, software stack, built-in features, and serial AT command interface.
 
 > [!NOTE]
 > This image was dumped directly from a physical unit and contains device-specific provisioning credentials in `cardid` (`DeviceKey` / `DeviceSecret`) as well as RF calibration data (`phy`). If you flash this image onto a **different** unit, do not overwrite its `cardid` partition (`0x356000`) — on boot, the firmware verifies that `DeviceKey` matches the chip's `WIFI_STA` MAC address.
@@ -12,7 +12,7 @@ This document provides a complete technical analysis of the full 8 MB SPI Flash 
 ### 1.1 Dump File Details
 | Field | Value |
 | :--- | :--- |
-| **Filename** | `foloplay_factory_8mb.bin` |
+| **Filename** | `folotoy_factory_8mb.bin` |
 | **Size** | `8,388,608` bytes (8 MB full SPI Flash dump) |
 | **SHA256** | `0848afd25b35908cdb71f5ee7f349754f6f048718a91358dca73da441d9cc072` |
 | **MD5** | `8ef593d012285ba09d2dfc8ff9792741` |
@@ -229,21 +229,21 @@ Accessible over the ESP32-C3 native **USB Serial/JTAG** interface (`115200 8N1`,
 ## 8. Restoring Firmware & Extracting Assets
 
 ### Full Flash Restore (`esptool.py`)
-Replace `/dev/cu.usbmodem2201` with your device's serial port:
+Replace `/dev/cu.usbmodemXXXX` with your device's serial port:
 
 ```bash
-esptool.py --chip esp32c3 -p /dev/cu.usbmodem2201 -b 460800 \
-  write_flash 0x0 foloplay_factory_8mb.bin
+esptool.py --chip esp32c3 -p /dev/cu.usbmodemXXXX -b 460800 \
+  write_flash 0x0 folotoy_factory_8mb.bin
 ```
 
 > [!CAUTION]
-> When flashing onto a **different** FoloPlay unit, back up that unit's own `cardid` partition (`0x356000`, size `0x4000`) first and restore it afterward so its original `DeviceKey` / `DeviceSecret` remain intact.
+> When flashing onto a **different** FoloToy unit, back up that unit's own `cardid` partition (`0x356000`, size `0x4000`) first and restore it afterward so its original `DeviceKey` / `DeviceSecret` remain intact.
 
 ### Extract All 8 Built-In Avatar PNGs from `imgava` (`AVA1`)
 ```bash
 python3 -c '
 import struct, os
-d = open("foloplay_factory_8mb.bin", "rb").read()[0x3fa000:0x4fa000]
+d = open("folotoy_factory_8mb.bin", "rb").read()[0x3fa000:0x4fa000]
 magic, ver, cnt, doff, tot, crc = struct.unpack("<4sBBHII", d[:16])
 os.makedirs("avatars", exist_ok=True)
 for i in range(cnt):

@@ -1,6 +1,6 @@
 #pragma once
 
-// FoloPlay (hw v1.0.0) - ESP32-C3 Hardware Pinout
+// FoloToy (hw v1.0.0) - ESP32-C3 Hardware Pinout
 
 // Display: ST7789 240x320 (SPI2, no MISO, no dedicated RST)
 #define FOLO_LCD_SPI_HOST       SPI2_HOST

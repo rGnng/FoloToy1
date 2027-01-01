@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate offline neural TTS voice pack (storage_img/voice.pak) for FoloPlay.
+Generate offline neural TTS voice pack (storage_img/voice.pak) for FoloToy.
 
 Format (VPK1):
   Header (16 bytes, little-endian):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Upload / manage files on FoloPlay /storage over USB-Serial/JTAG without reflashing.
+Upload / manage files on FoloToy /storage over USB-Serial/JTAG without reflashing.
 
 Usage:
   tools/upload.py ls                         # List files in /storage
@@ -34,7 +34,7 @@ def find_port() -> str:
         matches = sorted(glob.glob(pat))
         if matches:
             return matches[0]
-    raise RuntimeError("No FoloPlay USB serial port found. Specify with --port.")
+    raise RuntimeError("No FoloToy USB serial port found. Specify with --port.")
 
 
 def read_fs_line(ser: serial.Serial, timeout: float = 5.0) -> str:
@@ -47,7 +47,7 @@ def read_fs_line(ser: serial.Serial, timeout: float = 5.0) -> str:
         pos = line.find("@FS:")
         if pos >= 0:
             return line[pos:]
-    raise TimeoutError("Timed out waiting for @FS: response from FoloPlay")
+    raise TimeoutError("Timed out waiting for @FS: response from FoloToy")
 
 
 def cmd_ls(ser: serial.Serial) -> None:
@@ -145,7 +145,7 @@ def cmd_put(ser: serial.Serial, local_path: str, remote_name: str) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="FoloPlay USB-Serial /storage file uploader")
+    ap = argparse.ArgumentParser(description="FoloToy USB-Serial /storage file uploader")
     ap.add_argument("-p", "--port", default=None, help="Serial port (auto-detected if omitted)")
     ap.add_argument("-n", "--name", default=None, help="Remote filename (when uploading 1 file)")
     ap.add_argument("--run", default=None, help="Launch ELF app after command")
