@@ -568,7 +568,7 @@ static void run_countdown(timer_app_t *app)
                         state = ST_RUN;
                         last_ms = h->millis();
                         h->set_idle_mode(FOLO_IDLE_SCREEN_OFF);
-                        h->tts_speak("Play");
+                        h->tts_speak("Resume");
                     }
                     if (h->ui_lock(150)) {
                         h->ui_obj_delete(icon_obj);
@@ -686,7 +686,7 @@ static void run_stopwatch(timer_app_t *app)
                 last_ms = h->millis();
                 h->set_idle_mode(running ? FOLO_IDLE_SCREEN_OFF : FOLO_IDLE_DEEP_SLEEP);
                 sfx_ok(h);
-                h->tts_speak(running ? (was_zero ? "Start" : "Play") : "Pause");
+                h->tts_speak(running ? (was_zero ? "Start" : "Resume") : "Pause");
                 if (h->ui_lock(150)) {
                     h->ui_obj_delete(icon_obj);
                     icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12,
@@ -899,7 +899,7 @@ static void run_cycle_session(timer_app_t *app, const char *mode_title,
                 paused = !paused;
                 last_ms = h->millis();
                 h->set_idle_mode(paused ? FOLO_IDLE_DEEP_SLEEP : FOLO_IDLE_SCREEN_OFF);
-                h->tts_speak(paused ? "Pause" : "Play");
+                h->tts_speak(paused ? "Pause" : "Resume");
                 if (h->ui_lock(150)) {
                     h->ui_obj_delete(icon_obj);
                     icon_obj = h->ui_mono_bitmap(NULL, 208, HEADER_Y + 1, 12, 12,
